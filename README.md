@@ -17,9 +17,9 @@ Snarta avoids browser runtimes and Python servers in its main binary:
 
 ## Features
 
-- **Streaming chat and reasoning**: Shows live token streaming, collapsible thinking blocks, image attachments from clipboard or file picker, session history, and persona switching (`personas/*.md`).
-- **Live ASCII persona portrait**: Displays a gender-aware ASCII face (`female` or `male` via persona frontmatter `gender`) that reacts to tool runs, thinking states, and direct model `set_emotion` calls.
-- **Built-in agent tools**: Renders structured cards for file reads/edits/writes, shell execution, local search, web search and scraping, task plans, user questions (`ask_user`), and emotion changes.
+- **Streaming chat and reasoning**: Shows live token streaming, collapsible thinking blocks, image attachments from clipboard or file picker, session history with safe two-step deletion, and persona switching (`personas/*.md`).
+- **Persona avatars & warm glassmorphism UI**: Supports custom cropped PNG avatars with atmospheric blurred backdrops (`personas/avatars/`), unified card-based settings, masked API key inputs, and clear server/VRAM status in the top bar.
+- **Built-in agent tools**: Renders structured cards for file reads/edits/writes, shell execution, local search, web search and scraping, task plans, and user questions (`ask_user`).
 - **Runtime manager**: Downloads and switches `llama.cpp` builds (ROCm for AMD gfx110X and Vulkan) inside the settings window.
 - **Python benchmark suite**: Measures token speed, runs `-ncmoe` sweeps, and evaluates MMLU, RuMMLU, and stress tasks under `bench/`. See [bench/README.md](bench/README.md).
 
@@ -67,7 +67,7 @@ All configuration, diagnostics, runtime installation, and memory cleanup tools l
 ## Repository layout
 
 - `src/main.rs`: Desktop application entry point.
-- `src/gui/`: GPUI windows, sidebar, chat view, Lucide icon wrappers, ASCII avatar, modals, and tool cards.
+- `src/gui/`: GPUI windows, sidebar, chat view, Lucide icon wrappers, persona avatars, modals, and tool cards.
 - `src/chat/`: `llama-server` HTTP client, prompt builder, `AgentEngine`, session storage, and workspace loader.
 - `src/server/`: `ServerController`, launch flag builder, process lifecycle, and context fit math.
 - `src/tools/`: Agent tool registry and implementations.

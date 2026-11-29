@@ -57,8 +57,17 @@ impl AlexandriaTracker {
         }
     }
 
+    pub fn spent_credits(&self, life_dir: &Path) -> u64 {
+        self.ensure_loaded(life_dir);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spent_credits
+    }
+
     pub fn record_spent(&self, life_dir: &Path, credits: u64) {
         self.ensure_loaded(life_dir);
+        let _ = fs::create_dir_all(life_dir);
         if let Ok(mut st) = self.state.lock() {
             st.spent_credits += credits;
             st.last_updated_utc = crate::log::date_stamp_utc();
@@ -79,6 +88,10 @@ pub fn alexandria_discover(api_key: &str, query: &str) -> io::Result<Vec<Alexand
         ));
     }
 
+    let settings = crate::tools::get_external_service_settings();
+    let base_url = settings.firecrawl_api_url.trim_end_matches('/');
+    let search_url = format!("{base_url}/v2/search");
+
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(FIRECRAWL_TIMEOUT_SECS)))
         .build()
@@ -90,7 +103,7 @@ pub fn alexandria_discover(api_key: &str, query: &str) -> io::Result<Vec<Alexand
     });
 
     let mut resp = agent
-        .post("https://api.firecrawl.dev/v2/search")
+        .post(&search_url)
         .header("Authorization", &format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")
         .send_json(&body)
@@ -129,6 +142,23 @@ pub fn alexandria_scrape(
     capability: &str,
     options: Value,
 ) -> io::Result<(String, u64)> {
+    let settings = crate::tools::get_external_service_settings();
+    if settings.firecrawl_monthly_credit_limit > 0 {
+        let spent = AlexandriaTracker::global().spent_credits(life_dir);
+        if spent >= settings.firecrawl_monthly_credit_limit {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Firecrawl monthly credit limit reached ({spent}/{}).",
+                    settings.firecrawl_monthly_credit_limit
+                ),
+            ));
+        }
+    }
+
+    let base_url = settings.firecrawl_api_url.trim_end_matches('/');
+    let scrape_url = format!("{base_url}/v2/scrape");
+
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(FIRECRAWL_TIMEOUT_SECS)))
         .build()
@@ -143,7 +173,7 @@ pub fn alexandria_scrape(
     });
 
     let mut resp = agent
-        .post("https://api.firecrawl.dev/v2/scrape")
+        .post(&scrape_url)
         .header("Authorization", &format!("Bearer {api_key}"))
         .header("Content-Type", "application/json")
         .send_json(&body)

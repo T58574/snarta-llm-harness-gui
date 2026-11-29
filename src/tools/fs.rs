@@ -77,6 +77,7 @@ pub fn harness_read_file(
 
     let meta = fs::metadata(&target)?;
     let total_len = meta.len();
+    let hard_read_cap = max_bytes.saturating_mul(8).max(8 * 1024 * 1024);
     if total_len > max_bytes && opts.start_line.is_none() && opts.byte_offset.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -85,29 +86,34 @@ pub fn harness_read_file(
             ),
         ));
     }
+    if total_len > hard_read_cap && opts.byte_offset.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "FILE_TOO_LARGE: file is {total_len} bytes (pagination cap: {hard_read_cap} bytes). Use byte_offset pagination."
+            ),
+        ));
+    }
 
-    let raw = fs::read_to_string(&target)?;
-    ReadLedger::global().record_read(&target);
-
-    // Apply byte_offset if provided
-    let slice = if let Some(offset) = opts.byte_offset {
-        if offset >= raw.len() {
+    let raw = if let Some(offset) = opts.byte_offset {
+        use std::io::{Read, Seek, SeekFrom};
+        if (offset as u64) >= total_len {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                format!(
-                    "OUT_OF_BOUNDS: byte_offset {offset} exceeds file size {}",
-                    raw.len()
-                ),
+                format!("OUT_OF_BOUNDS: byte_offset {offset} exceeds file size {total_len}"),
             ));
         }
-        let mut valid_offset = offset;
-        while !raw.is_char_boundary(valid_offset) && valid_offset < raw.len() {
-            valid_offset += 1;
-        }
-        &raw[valid_offset..]
+        let mut f = fs::File::open(&target)?;
+        f.seek(SeekFrom::Start(offset as u64))?;
+        let mut buf = Vec::new();
+        f.take(max_bytes).read_to_end(&mut buf)?;
+        String::from_utf8_lossy(&buf).into_owned()
     } else {
-        &raw[..]
+        fs::read_to_string(&target)?
     };
+    ReadLedger::global().record_read(&target);
+
+    let slice = &raw[..];
 
     let all_lines: Vec<&str> = slice.lines().collect();
     let total_lines = all_lines.len();
@@ -150,9 +156,17 @@ pub fn harness_read_file(
 
     let width = format!("{}", line_offset + slice_lines.len()).len().max(3);
 
+    let max_out_bytes = (max_bytes as usize).max(1024);
     for (idx, line) in slice_lines.iter().enumerate() {
         let line_num = line_offset + idx + 1;
-        out.push_str(&format!("{line_num:>width$} | {line}\n"));
+        let formatted = format!("{line_num:>width$} | {line}\n");
+        if out.len() + formatted.len() > max_out_bytes && !out.is_empty() {
+            out.push_str(&format!(
+                "... [output capped at {max_out_bytes} bytes; use start_line/end_line to read further]\n"
+            ));
+            break;
+        }
+        out.push_str(&formatted);
         count += 1;
         if count >= limit {
             break;

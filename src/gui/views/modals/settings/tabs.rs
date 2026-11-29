@@ -53,7 +53,7 @@ impl SettingsModal {
                                 let state_entity = state_entity.clone();
                                 let btn = Button::new(format!("persona-opt-{}", p.name))
                                     .with_size(Size::Small)
-                                    .label(p.name.clone())
+                                    .label(p.display_name.clone())
                                     .on_click(move |_, _, cx| {
                                         shared.borrow_mut().default_persona = pname.clone();
                                         state_entity.update(cx, |_, cx| cx.notify());
@@ -99,54 +99,90 @@ impl SettingsModal {
                 },
             ))
             .child(
-                h_flex()
+                v_flex()
+                    .p_3p5()
                     .gap_3()
-                    .child(div().flex_1().child(Self::render_field(
-                        "Потолок токенов долговременной памяти",
-                        "Максимальное число токенов для файла life/memory.md в промпте",
-                        &self.memory_token_limit_input,
-                    )))
-                    .child(div().flex_1().child(Self::render_field(
-                        "Порог сжатия контекста (%)",
-                        "Процент заполнения контекста для предупреждения, от 1 до 100",
-                        &self.compact_threshold_pct_input,
-                    ))),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(div().flex_1().child(Self::render_field(
-                        "Максимум шагов инструментов за ход",
-                        "Ограничение последовательных вызовов инструментов агентом",
-                        &self.max_tool_steps_input,
-                    )))
-                    .child(div().flex_1().child(Self::render_field(
-                        "Лимит чтения файла (байты)",
-                        "Максимальный размер файла для инструмента чтения",
-                        &self.max_read_file_bytes_input,
-                    ))),
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        div()
+                            .text_size(rems(0.9))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(COLOR_TEXT_PRIMARY)
+                            .child("Лимиты агента и памяти"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_field(
+                                "Потолок токенов долговременной памяти",
+                                "Максимум токенов из life/memory.md в системном промпте",
+                                &self.memory_token_limit_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Порог сжатия контекста (%)",
+                                "Процент заполнения контекста для предупреждения (1–100)",
+                                &self.compact_threshold_pct_input,
+                            ))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_field(
+                                "Максимум шагов инструментов за ход",
+                                "Ограничение последовательных вызовов инструментов агентом",
+                                &self.max_tool_steps_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Лимит чтения файла (байты)",
+                                "Максимальный размер файла для чтения (262144 = 256 КБ)",
+                                &self.max_read_file_bytes_input,
+                            ))),
+                    ),
             )
             .into_any_element()
     }
 
     pub(super) fn render_server_tab(&mut self) -> AnyElement {
         v_flex()
-            .gap_3()
-            .child(Self::render_field(
-                "Хост llama-server",
-                "IP-адрес локального бэкенда",
-                &self.host_input,
-            ))
-            .child(Self::render_field(
-                "Порт",
-                "TCP порт сервера 8089",
-                &self.port_input,
-            ))
-            .child(Self::render_field(
-                "Таймаут проверки здоровья",
-                "Максимальное время ожидания ответа /health в секундах",
-                &self.health_timeout_input,
-            ))
+            .gap_4()
+            .child(
+                v_flex()
+                    .p_3p5()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        div()
+                            .text_size(rems(0.9))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(COLOR_TEXT_PRIMARY)
+                            .child("Локальный сервер llama-server"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_field(
+                                "Хост llama-server",
+                                "IP-адрес локального бэкенда",
+                                &self.host_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Порт",
+                                "TCP порт локального сервера (по умолчанию 8089)",
+                                &self.port_input,
+                            ))),
+                    )
+                    .child(Self::render_field(
+                        "Таймаут проверки здоровья (сек)",
+                        "Максимальное время ожидания ответа /health при запуске модели",
+                        &self.health_timeout_input,
+                    )),
+            )
             .into_any_element()
     }
 
@@ -163,107 +199,172 @@ impl SettingsModal {
         ];
 
         v_flex()
-            .gap_3()
+            .gap_4()
+            .pb_4()
             .child(
                 v_flex()
-                    .gap_1()
+                    .p_3p5()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
                     .child(
                         div()
-                            .text_size(rems(0.85))
+                            .text_size(rems(0.9))
                             .font_weight(FontWeight::BOLD)
                             .text_color(COLOR_TEXT_PRIMARY)
-                            .child("Провайдер веб-поиска"),
+                            .child("Веб-поиск"),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_size(rems(0.8))
+                                    .text_color(COLOR_TEXT_MUTED)
+                                    .child("Активный провайдер (Каскад пробует по очереди при ошибке)"),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .flex_wrap()
+                                    .children(providers.iter().map(|(val, label)| {
+                                        let is_sel = search_provider == *val;
+                                        let val_str = (*val).to_string();
+                                        let shared = self.shared.clone();
+                                        let state_entity = state_entity.clone();
+                                        let btn = Button::new(format!("search-prov-{}", val))
+                                            .with_size(Size::Small)
+                                            .label(*label)
+                                            .on_click(move |_, _, cx| {
+                                                shared.borrow_mut().search_provider =
+                                                    val_str.clone();
+                                                state_entity.update(cx, |_, cx| cx.notify());
+                                            });
+                                        if is_sel {
+                                            btn.primary()
+                                        } else {
+                                            btn.outline()
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(Self::render_secret_field(
+                        "Ключ API Tavily",
+                        "Ключ API для поисковика Tavily (скрыт)",
+                        &self.tavily_api_key_input,
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_secret_field(
+                                "Ключ API Parallel",
+                                "Ключ API для поисковика Parallel",
+                                &self.parallel_api_key_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Режим Parallel",
+                                "Режим поиска Parallel (например, fast)",
+                                &self.parallel_mode_input,
+                            ))),
                     )
                     .child(
                         h_flex()
-                            .gap_1p5()
-                            .flex_wrap()
-                            .children(providers.iter().map(|(val, label)| {
-                                let is_sel = search_provider == *val;
-                                let val_str = (*val).to_string();
-                                let shared = self.shared.clone();
-                                let state_entity = state_entity.clone();
-                                let btn = Button::new(format!("search-prov-{}", val))
-                                    .with_size(Size::Small)
-                                    .label(*label)
-                                    .on_click(move |_, _, cx| {
-                                        shared.borrow_mut().search_provider = val_str.clone();
-                                        state_entity.update(cx, |_, cx| cx.notify());
-                                    });
-                                if is_sel {
-                                    btn.primary()
-                                } else {
-                                    btn.outline()
-                                }
-                            })),
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_secret_field(
+                                "Ключ API Exa",
+                                "Ключ API для поисковика Exa",
+                                &self.exa_api_key_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Режим Exa",
+                                "Режим поиска Exa (например, auto)",
+                                &self.exa_mode_input,
+                            ))),
                     ),
             )
-            .child(Self::render_field(
-                "Ключ API Tavily",
-                "Ключ API для поисковика Tavily",
-                &self.tavily_api_key_input,
-            ))
-            .child(Self::render_field(
-                "Ключ API Parallel",
-                "Ключ API для поисковика Parallel",
-                &self.parallel_api_key_input,
-            ))
-            .child(Self::render_field(
-                "Режим Parallel",
-                "Режим поиска Parallel, например fast",
-                &self.parallel_mode_input,
-            ))
-            .child(Self::render_field(
-                "Ключ API Exa",
-                "Ключ API для поисковика Exa",
-                &self.exa_api_key_input,
-            ))
-            .child(Self::render_field(
-                "Режим Exa",
-                "Режим поиска Exa, например auto",
-                &self.exa_mode_input,
-            ))
-            .child(Self::render_field(
-                "Ключ API Firecrawl",
-                "Ключ API для скрапинга и базы знаний Alexandria",
-                &self.firecrawl_api_key_input,
-            ))
-            .child(Self::render_field(
-                "Адрес Firecrawl API",
-                "Эндпоинт Firecrawl API",
-                &self.firecrawl_api_url_input,
-            ))
-            .child(Self::render_field(
-                "Режим Firecrawl",
-                "Режим скрапинга Firecrawl, например auto",
-                &self.firecrawl_mode_input,
-            ))
-            .child(Self::render_field(
-                "Месячный лимит кредитов Firecrawl",
-                "Максимальный расход кредитов скрапинга в месяц",
-                &self.firecrawl_credit_limit_input,
-            ))
+            .child(
+                v_flex()
+                    .p_3p5()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        div()
+                            .text_size(rems(0.9))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(COLOR_TEXT_PRIMARY)
+                            .child("Firecrawl и база знаний Alexandria"),
+                    )
+                    .child(Self::render_secret_field(
+                        "Ключ API Firecrawl",
+                        "Ключ API для скрапинга и базы знаний Alexandria",
+                        &self.firecrawl_api_key_input,
+                    ))
+                    .child(Self::render_field(
+                        "Адрес Firecrawl API",
+                        "Базовый URL эндпоинта Firecrawl API",
+                        &self.firecrawl_api_url_input,
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_field(
+                                "Режим Firecrawl",
+                                "Режим скрапинга Firecrawl (например, auto)",
+                                &self.firecrawl_mode_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Лимит кредитов в месяц",
+                                "Максимальный расход кредитов Firecrawl за месяц",
+                                &self.firecrawl_credit_limit_input,
+                            ))),
+                    ),
+            )
             .into_any_element()
     }
 
     pub(super) fn render_vram_tab(&mut self) -> AnyElement {
         v_flex()
-            .gap_3()
-            .child(Self::render_field(
-                "Потолок контекста VRAM",
-                "Верхний предел токенов для расчета VRAM",
-                &self.max_ctx_ceiling_input,
-            ))
-            .child(Self::render_field(
-                "Резерв VRAM для ОС и DWM",
-                "Гарантированный запас видеопамяти под интерфейс Windows и приложения",
-                &self.reserve_mib_input,
-            ))
-            .child(Self::render_field(
-                "Порог переполнения в системную память",
-                "Порог предупреждения об утечке весов в медленный системный RAM",
-                &self.shared_spill_threshold_mib_input,
-            ))
+            .gap_4()
+            .child(
+                v_flex()
+                    .p_3p5()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        div()
+                            .text_size(rems(0.9))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(COLOR_TEXT_PRIMARY)
+                            .child("Лимиты и защита видеопамяти (VRAM)"),
+                    )
+                    .child(Self::render_field(
+                        "Потолок контекста VRAM (токены)",
+                        "Верхний предел контекста в токенах при расчёте нагрузки на видеопамять",
+                        &self.max_ctx_ceiling_input,
+                    ))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(div().flex_1().child(Self::render_field(
+                                "Резерв VRAM для ОС и DWM (МиБ)",
+                                "Гарантированный запас видеопамяти под интерфейс Windows",
+                                &self.reserve_mib_input,
+                            )))
+                            .child(div().flex_1().child(Self::render_field(
+                                "Порог переполнения в RAM (МиБ)",
+                                "Порог предупреждения об утечке весов в системную память",
+                                &self.shared_spill_threshold_mib_input,
+                            ))),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -338,6 +439,37 @@ impl SettingsModal {
                     .border_1()
                     .border_color(COLOR_BORDER)
                     .child(Input::new(input)),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_secret_field(
+        title: &'static str,
+        hint: &'static str,
+        input: &Entity<InputState>,
+    ) -> AnyElement {
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(rems(0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(COLOR_TEXT_PRIMARY)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(rems(0.75))
+                    .text_color(COLOR_TEXT_MUTED)
+                    .child(hint),
+            )
+            .child(
+                div()
+                    .rounded_md()
+                    .bg(COLOR_BG_INPUT)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(Input::new(input).mask_toggle()),
             )
             .into_any_element()
     }

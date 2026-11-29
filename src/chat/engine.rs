@@ -308,8 +308,7 @@ fn run_agent_loop(
 
         for (call_idx, tc) in step_tool_calls.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
-                for rem_idx in call_idx..step_tool_calls.len() {
-                    let rem_tc = &step_tool_calls[rem_idx];
+                for (rem_idx, rem_tc) in step_tool_calls.iter().enumerate().skip(call_idx) {
                     if rem_idx < steps[step_idx].tool_calls.len() {
                         steps[step_idx].tool_calls[rem_idx].output = "Cancelled".to_string();
                     }
@@ -378,8 +377,7 @@ fn run_agent_loop(
                     arguments: tc.arguments.clone(),
                     output: err_out,
                 });
-                for rem_idx in (call_idx + 1)..step_tool_calls.len() {
-                    let rem_tc = &step_tool_calls[rem_idx];
+                for (rem_idx, rem_tc) in step_tool_calls.iter().enumerate().skip(call_idx + 1) {
                     let skip_out = "Skipped (loop guard triggered)".to_string();
                     while steps[step_idx].tool_calls.len() <= rem_idx {
                         steps[step_idx].tool_calls.push(ToolTrace {
@@ -416,17 +414,17 @@ fn run_agent_loop(
                 let _ = tx.send(AgentEvent::CwdChanged(new_cwd));
             }
 
-            if let Some(img_path) = out.viewed_image {
-                if let Ok(img) = crate::vision::load_image_file(&img_path) {
-                    let img_val = serde_json::json!({ "url": img.data_url() });
-                    extra_user_imgs.push(serde_json::json!({
-                        "role": "user",
-                        "content": [
-                            { "type": "text", "text": format!("Image from tool ({}):", img.file_name) },
-                            { "type": "image_url", "image_url": img_val }
-                        ]
-                    }));
-                }
+            if let Some(img_path) = out.viewed_image
+                && let Ok(img) = crate::vision::load_image_file(&img_path)
+            {
+                let img_val = serde_json::json!({ "url": img.data_url() });
+                extra_user_imgs.push(serde_json::json!({
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": format!("Image from tool ({}):", img.file_name) },
+                        { "type": "image_url", "image_url": img_val }
+                    ]
+                }));
             }
 
             steps[step_idx].tool_calls[call_idx] = ToolTrace {

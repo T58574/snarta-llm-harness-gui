@@ -114,6 +114,7 @@ pub struct AppState {
     pub draft_tokens: Option<usize>,
     pub last_gen_tokens: Option<u32>,
     pub last_config_mtime: Option<std::time::SystemTime>,
+    pub pending_delete_session: Option<PathBuf>,
 }
 
 impl Deref for AppState {
@@ -181,6 +182,7 @@ impl AppState {
             draft_tokens: Some(0),
             last_gen_tokens: None,
             last_config_mtime,
+            pending_delete_session: None,
         };
         state.refresh_vram();
         state.recalculate_used_ctx();

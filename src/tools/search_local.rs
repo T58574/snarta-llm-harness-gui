@@ -228,7 +228,12 @@ pub fn harness_grep(
     }
 
     let mut matches = Vec::new();
-    walk_and_grep(&base_dir, &base_dir, clean_query, limit, &mut matches)?;
+    if base_dir.is_file() {
+        let root = base_dir.parent().unwrap_or(&base_dir);
+        grep_single_file(root, &base_dir, clean_query, limit, &mut matches);
+    } else {
+        walk_and_grep(&base_dir, &base_dir, clean_query, limit, &mut matches)?;
+    }
 
     if matches.is_empty() {
         return Ok(format!(
@@ -251,15 +256,38 @@ pub fn harness_grep(
 
 fn run_ripgrep(base_dir: &Path, query: &str, limit: usize) -> io::Result<String> {
     let mut cmd = Command::new("rg");
-    cmd.current_dir(base_dir)
-        .arg("--line-number")
-        .arg("--no-heading")
-        .arg("--color=never")
-        .arg("--max-count")
-        .arg(format!("{limit}"))
-        .arg("-e")
-        .arg(query)
-        .arg(".");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if base_dir.is_file() {
+        let parent = base_dir.parent().unwrap_or_else(|| Path::new("."));
+        let file_name = base_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(".");
+        cmd.current_dir(parent)
+            .arg("--line-number")
+            .arg("--no-heading")
+            .arg("--color=never")
+            .arg("--max-count")
+            .arg(format!("{limit}"))
+            .arg("-e")
+            .arg(query)
+            .arg(file_name);
+    } else {
+        cmd.current_dir(base_dir)
+            .arg("--line-number")
+            .arg("--no-heading")
+            .arg("--color=never")
+            .arg("--max-count")
+            .arg(format!("{limit}"))
+            .arg("-e")
+            .arg(query)
+            .arg(".");
+    }
 
     let output = cmd.output()?;
     if !output.status.success() && output.stdout.is_empty() {
@@ -267,6 +295,41 @@ fn run_ripgrep(base_dir: &Path, query: &str, limit: usize) -> io::Result<String>
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+fn grep_single_file(
+    root: &Path,
+    path: &Path,
+    query: &str,
+    limit: usize,
+    results: &mut Vec<String>,
+) {
+    if results.len() >= limit || is_protected_path(path) {
+        return;
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if meta.len() > 2 * 1024 * 1024 {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    let rel = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let q_lower = query.to_ascii_lowercase();
+    for (idx, line) in content.lines().enumerate() {
+        if results.len() >= limit {
+            break;
+        }
+        if line.to_ascii_lowercase().contains(&q_lower) {
+            results.push(format!("{}:{}:{}", rel, idx + 1, line.trim()));
+        }
+    }
 }
 
 fn walk_and_grep(

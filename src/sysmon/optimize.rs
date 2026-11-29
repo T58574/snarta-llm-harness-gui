@@ -134,13 +134,6 @@ pub fn scan_prepare_candidates(
         (entry.vram_mib, entry.ram_mib) = (entry.vram_mib + v, entry.ram_mib + r);
         if low == "llama-server.exe" && active_srv_pid != Some(p_u32) {
             entry.orphan = Some("хвост llama-server");
-        } else if low == "node.exe"
-            && proc_info
-                .cmd()
-                .iter()
-                .any(|a| a.to_string_lossy().contains("0xAgent"))
-        {
-            entry.orphan = Some("хвост 0xAgent (node.exe)");
         }
     }
 

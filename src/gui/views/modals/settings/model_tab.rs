@@ -66,7 +66,7 @@ impl SettingsModal {
                 &default_settings,
                 state_entity,
             ))
-            .children(selected_meta.as_ref().map(|meta| Self::render_detected_info(meta)))
+            .children(selected_meta.as_ref().map(Self::render_detected_info))
             .child(self.render_reasoning_section(
                 &reasoning_effort,
                 reasoning_preserve,

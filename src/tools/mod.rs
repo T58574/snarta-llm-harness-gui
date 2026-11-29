@@ -29,28 +29,72 @@ pub struct ExternalServiceKeys {
     pub parallel: Option<String>,
     pub exa: Option<String>,
     pub firecrawl: Option<String>,
+    pub search_provider: String,
+    pub cascade_order: Vec<String>,
+    pub parallel_mode: String,
+    pub exa_mode: String,
+    pub firecrawl_api_url: String,
+    pub firecrawl_mode: String,
+    pub firecrawl_monthly_credit_limit: u64,
 }
 
 fn external_service_keys() -> &'static Mutex<ExternalServiceKeys> {
     static KEYS: OnceLock<Mutex<ExternalServiceKeys>> = OnceLock::new();
-    KEYS.get_or_init(|| Mutex::new(ExternalServiceKeys::default()))
+    KEYS.get_or_init(|| {
+        Mutex::new(ExternalServiceKeys {
+            search_provider: "cascade".to_string(),
+            cascade_order: vec![
+                "tavily".to_string(),
+                "parallel".to_string(),
+                "exa".to_string(),
+            ],
+            parallel_mode: "fast".to_string(),
+            exa_mode: "auto".to_string(),
+            firecrawl_api_url: "https://api.firecrawl.dev".to_string(),
+            firecrawl_mode: "auto".to_string(),
+            firecrawl_monthly_credit_limit: 500,
+            ..Default::default()
+        })
+    })
 }
 
 pub fn sync_config_keys(search: &SearchConfig, firecrawl: &FirecrawlConfig) {
-    if let Ok(mut g) = external_service_keys().lock() {
-        if !search.tavily_api_key.trim().is_empty() {
-            g.tavily = Some(search.tavily_api_key.trim().to_string());
-        }
-        if !search.parallel_api_key.trim().is_empty() {
-            g.parallel = Some(search.parallel_api_key.trim().to_string());
-        }
-        if !search.exa_api_key.trim().is_empty() {
-            g.exa = Some(search.exa_api_key.trim().to_string());
-        }
-        if !firecrawl.api_key.trim().is_empty() {
-            g.firecrawl = Some(firecrawl.api_key.trim().to_string());
-        }
-    }
+    let mut g = external_service_keys()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let non_empty = |s: &str| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    };
+    g.tavily = non_empty(&search.tavily_api_key);
+    g.parallel = non_empty(&search.parallel_api_key);
+    g.exa = non_empty(&search.exa_api_key);
+    g.firecrawl = non_empty(&firecrawl.api_key);
+    g.search_provider = search.provider.trim().to_string();
+    g.cascade_order = if search.cascade_order.is_empty() {
+        vec![
+            "tavily".to_string(),
+            "parallel".to_string(),
+            "exa".to_string(),
+        ]
+    } else {
+        search.cascade_order.clone()
+    };
+    g.parallel_mode = non_empty(&search.parallel_mode).unwrap_or_else(|| "fast".to_string());
+    g.exa_mode = non_empty(&search.exa_mode).unwrap_or_else(|| "auto".to_string());
+    g.firecrawl_api_url = non_empty(&firecrawl.api_url)
+        .unwrap_or_else(|| "https://api.firecrawl.dev".to_string())
+        .trim_end_matches('/')
+        .to_string();
+    g.firecrawl_mode = non_empty(&firecrawl.mode).unwrap_or_else(|| "auto".to_string());
+    g.firecrawl_monthly_credit_limit = firecrawl.monthly_credit_limit;
+}
+
+pub fn get_external_service_settings() -> ExternalServiceKeys {
+    external_service_keys()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 pub fn get_tavily_api_key() -> Option<String> {

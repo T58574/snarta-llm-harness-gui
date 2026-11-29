@@ -2,6 +2,7 @@ use gpui_component::Icon;
 use gpui_kit::assets::IconName as Lucide;
 
 /// Unified Lucide icon constructors backed by `gpui_kit_assets::AllAssets`.
+#[allow(clippy::module_inception)]
 pub mod icons {
     use super::*;
 
@@ -69,10 +70,6 @@ pub mod icons {
         Icon::new(Lucide::Copy)
     }
 
-    pub fn paperclip() -> Icon {
-        Icon::new(Lucide::Paperclip)
-    }
-
     pub fn send() -> Icon {
         Icon::new(Lucide::SendHorizontal)
     }
@@ -107,14 +104,6 @@ pub mod icons {
 
     pub fn globe() -> Icon {
         Icon::new(Lucide::Globe)
-    }
-
-    pub fn sparkles() -> Icon {
-        Icon::new(Lucide::Sparkles)
-    }
-
-    pub fn memory() -> Icon {
-        Icon::new(Lucide::MemoryStick)
     }
 
     pub fn check() -> Icon {

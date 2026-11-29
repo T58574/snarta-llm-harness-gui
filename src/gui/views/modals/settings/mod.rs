@@ -9,7 +9,8 @@ use crate::config::Config;
 use crate::gui::icons::icons;
 use crate::gui::state::AppState;
 use crate::gui::theme::{
-    COLOR_ACCENT_ORANGE, COLOR_BG_CANVAS, COLOR_BORDER, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+    COLOR_ACCENT_GREEN, COLOR_ACCENT_ORANGE, COLOR_BG_CANVAS, COLOR_BORDER, COLOR_DANGER,
+    COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
 };
 use gpui::InteractiveElement as _;
 use gpui::*;
@@ -123,6 +124,9 @@ impl SettingsModal {
         let new_inp = |val: String, window: &mut Window, cx: &mut App| {
             cx.new(|cx| InputState::new(window, cx).default_value(val))
         };
+        let new_secret_inp = |val: String, window: &mut Window, cx: &mut App| {
+            cx.new(|cx| InputState::new(window, cx).masked(true).default_value(val))
+        };
 
         Self {
             shared,
@@ -158,12 +162,12 @@ impl SettingsModal {
             host_input: new_inp(cfg.server.host.clone(), window, cx),
             port_input: new_inp(cfg.server.port.to_string(), window, cx),
             health_timeout_input: new_inp(cfg.server.health_timeout_secs.to_string(), window, cx),
-            tavily_api_key_input: new_inp(cfg.search.tavily_api_key.clone(), window, cx),
-            parallel_api_key_input: new_inp(cfg.search.parallel_api_key.clone(), window, cx),
+            tavily_api_key_input: new_secret_inp(cfg.search.tavily_api_key.clone(), window, cx),
+            parallel_api_key_input: new_secret_inp(cfg.search.parallel_api_key.clone(), window, cx),
             parallel_mode_input: new_inp(cfg.search.parallel_mode.clone(), window, cx),
-            exa_api_key_input: new_inp(cfg.search.exa_api_key.clone(), window, cx),
+            exa_api_key_input: new_secret_inp(cfg.search.exa_api_key.clone(), window, cx),
             exa_mode_input: new_inp(cfg.search.exa_mode.clone(), window, cx),
-            firecrawl_api_key_input: new_inp(cfg.firecrawl.api_key.clone(), window, cx),
+            firecrawl_api_key_input: new_secret_inp(cfg.firecrawl.api_key.clone(), window, cx),
             firecrawl_api_url_input: new_inp(cfg.firecrawl.api_url.clone(), window, cx),
             firecrawl_mode_input: new_inp(cfg.firecrawl.mode.clone(), window, cx),
             firecrawl_credit_limit_input: new_inp(
@@ -320,58 +324,46 @@ impl SettingsModal {
                         SettingsTab::Vram => self.render_vram_tab(),
                     }),
             )
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(COLOR_BORDER)
-                    .child(
-                        div()
-                            .text_size(rems(0.85))
-                            .text_color(if save_notice.is_some() {
-                                COLOR_ACCENT_ORANGE
-                            } else {
-                                COLOR_TEXT_MUTED
-                            })
-                            .child(save_notice.unwrap_or_default()),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("cancel-settings-btn")
-                                    .outline()
-                                    .icon(icons::close())
-                                    .label("Закрыть")
-                                    .on_click({
-                                        let state_entity = state_entity.clone();
-                                        move |_, _, cx| {
-                                            state_entity.update(cx, |s, cx| {
-                                                s.settings_open = false;
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new("save-settings-btn")
-                                    .primary()
-                                    .icon(icons::check())
-                                    .label("Сохранить настройки")
-                                    .on_click({
-                                        let modal = self.clone();
-                                        let state_entity = state_entity.clone();
-                                        move |_, _, cx| {
-                                            state_entity.update(cx, |state, cx| {
-                                                modal.save_to_state(state, cx);
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
-                            ),
-                    ),
-            )
+            .children((!matches!(current_tab, SettingsTab::Runtime | SettingsTab::Doctor)).then(
+                || {
+                    let notice_is_err = save_notice.as_deref().is_some_and(|n| {
+                        n.starts_with("Ошибка") || n.starts_with("Некорректные")
+                    });
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(COLOR_BORDER)
+                        .child(
+                            div()
+                                .text_size(rems(0.85))
+                                .text_color(if notice_is_err {
+                                    COLOR_DANGER
+                                } else if save_notice.is_some() {
+                                    COLOR_ACCENT_GREEN
+                                } else {
+                                    COLOR_TEXT_MUTED
+                                })
+                                .child(save_notice.clone().unwrap_or_default()),
+                        )
+                        .child(
+                            Button::new("save-settings-btn")
+                                .primary()
+                                .icon(icons::check())
+                                .label("Сохранить настройки")
+                                .on_click({
+                                    let modal = self.clone();
+                                    let state_entity = state_entity.clone();
+                                    move |_, _, cx| {
+                                        state_entity.update(cx, |state, cx| {
+                                            modal.save_to_state(state, cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        )
+                },
+            ))
     }
 }

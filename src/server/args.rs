@@ -196,9 +196,10 @@ pub fn find_matching_mmproj(model_path: &Path) -> Option<std::path::PathBuf> {
                     .to_string_lossy()
                     .to_ascii_lowercase();
                 if fname.contains("mmproj") {
-                    if is_gemma4 && (fname.contains("gemma-4") || fname.contains("gemma4")) {
-                        return Some(path);
-                    } else if !is_gemma4 && !fname.contains("gemma") {
+                    let matched = (is_gemma4
+                        && (fname.contains("gemma-4") || fname.contains("gemma4")))
+                        || (!is_gemma4 && !fname.contains("gemma"));
+                    if matched {
                         return Some(path);
                     }
                 }
@@ -219,28 +220,25 @@ pub fn find_matching_mtp_layer(model_path: &Path) -> Option<std::path::PathBuf> 
     if let Ok(entries) = std::fs::read_dir(parent) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() {
-                if let Some(ext) = path.extension() {
-                    if ext.eq_ignore_ascii_case("gguf") {
+            if path.is_file()
+                && let Some(ext) = path.extension()
+                    && ext.eq_ignore_ascii_case("gguf") {
                         let fname = path
                             .file_name()
                             .unwrap_or_default()
                             .to_string_lossy()
                             .to_ascii_lowercase();
                         if fname.contains("mtp") {
-                            if is_gemma4
+                            let matched = (is_gemma4
                                 && (fname.contains("gemma-4")
                                     || fname.contains("gemma4")
-                                    || fname.starts_with("mtp-"))
-                            {
-                                return Some(path);
-                            } else if !is_gemma4 && !fname.contains("gemma") {
+                                    || fname.starts_with("mtp-")))
+                                || (!is_gemma4 && !fname.contains("gemma"));
+                            if matched {
                                 return Some(path);
                             }
                         }
                     }
-                }
-            }
         }
     }
     None
@@ -263,9 +261,13 @@ pub fn detect_optimal_ncmoe_from_name(name: &str) -> Option<u32> {
         Some(14)
     } else if lower.contains("-q5") || lower.contains("_q5") || lower.contains(".q5") {
         Some(10)
-    } else if lower.contains("-q4") || lower.contains("_q4") || lower.contains(".q4") {
-        Some(6)
-    } else if lower.contains("-q3") || lower.contains("_q3") || lower.contains(".q3") {
+    } else if lower.contains("-q4")
+        || lower.contains("_q4")
+        || lower.contains(".q4")
+        || lower.contains("-q3")
+        || lower.contains("_q3")
+        || lower.contains(".q3")
+    {
         Some(6)
     } else {
         None

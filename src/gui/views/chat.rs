@@ -204,13 +204,12 @@ impl ChatView {
                     text.push_str(&content);
                 }
                 if text.is_empty() {
-                    if let Some(ref r) = reasoning {
-                        if !r.trim().is_empty() {
+                    if let Some(ref r) = reasoning
+                        && !r.trim().is_empty() {
                             text.push_str("Рассуждения:\n");
                             text.push_str(r);
                             text.push_str("\n\n");
                         }
-                    }
                     for t in &tools {
                         if !t.output.is_empty() {
                             text.push_str(&format!(

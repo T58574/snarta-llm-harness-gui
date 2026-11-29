@@ -259,11 +259,10 @@ impl AppState {
         self.refresh_server_status();
 
         // Keep the reported context size in sync with a running server.
-        if let ServerStatus::Running { ctx, .. } = self.server_status {
-            if ctx > 0 {
+        if let ServerStatus::Running { ctx, .. } = self.server_status
+            && ctx > 0 {
                 self.vram.active_ctx = ctx;
             }
-        }
 
         let is_running = matches!(self.server_status, ServerStatus::Running { .. })
             || server::LockState::read_active(&self.paths.lock_file()).is_some();

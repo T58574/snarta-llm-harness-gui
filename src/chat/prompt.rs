@@ -130,10 +130,26 @@ pub fn build_system_prompt(
     persona: &Persona,
     memory_file: &Path,
     cwd: &Path,
-    _limit: u32,
+    memory_token_limit: u32,
 ) -> BuiltSystemPrompt {
     let raw = fs::read_to_string(memory_file).unwrap_or_default();
     let trimmed = raw.trim();
+    let memory_section = if trimmed.is_empty() {
+        String::new()
+    } else if memory_token_limit > 0 && estimate_tokens(trimmed) > memory_token_limit {
+        let max_bytes = (memory_token_limit as usize).saturating_mul(3);
+        let mut end = trimmed.len().min(max_bytes);
+        while end > 0 && !trimmed.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!(
+            "{}\n... [memory truncated to ~{} tokens]",
+            &trimmed[..end],
+            memory_token_limit
+        )
+    } else {
+        trimmed.to_string()
+    };
     let now_str = current_local_datetime();
     let cwd_line = format!(
         "\n\n# Environment & tools\n\
@@ -150,11 +166,11 @@ pub fn build_system_prompt(
         now_str,
         cwd.display()
     );
-    let full_text = if trimmed.is_empty() {
+    let full_text = if memory_section.is_empty() {
         format!("{}{cwd_line}", persona.system_prompt)
     } else {
         format!(
-            "{}{cwd_line}\n\n# Long term memory (life/memory.md)\n{trimmed}",
+            "{}{cwd_line}\n\n# Long term memory (life/memory.md)\n{memory_section}",
             persona.system_prompt
         )
     };

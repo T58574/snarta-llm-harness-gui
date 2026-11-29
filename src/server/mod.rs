@@ -38,6 +38,16 @@ impl LockState {
         None
     }
 
+    /// Lightweight lock check for UI polling: verifies PID liveness without blocking on HTTP `/health`.
+    pub fn read_if_pid_alive(lock_path: &Path) -> Option<Self> {
+        let s: Self = toml::from_str(&fs::read_to_string(lock_path).ok()?).ok()?;
+        if procs::is_pid_alive(s.server_pid) {
+            return Some(s);
+        }
+        let _ = fs::remove_file(lock_path);
+        None
+    }
+
     pub fn write(&self, lock_path: &Path) -> io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(|e| io::Error::other(e.to_string()))?;
         fs::write(lock_path, body)
@@ -74,11 +84,18 @@ fn spawn_and_wait(
     cmd_args: &[String],
     paths: &AppPaths,
     cfg: &Config,
+    should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<launch::ManagedServer> {
     let log = paths.llama_server_log_file();
     let mut srv = launch::ManagedServer::spawn(exe, cmd_args, &log, cfg.limits.log_max_bytes)?;
     let s = &cfg.server;
-    if let Err(e) = launch::wait_until_healthy(&mut srv, &s.host, s.port, s.health_timeout_secs) {
+    if let Err(e) = launch::wait_until_healthy_cancellable(
+        &mut srv,
+        &s.host,
+        s.port,
+        s.health_timeout_secs,
+        should_cancel,
+    ) {
         srv.stop();
         return Err(e);
     }
@@ -108,6 +125,7 @@ pub fn start_with_auto_rollback(
     meta: &GgufMeta,
     settings: &ModelSettings,
     ctx: u32,
+    should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<launch::ManagedServer> {
     let (build_id, exe) = resolve_active_server_exe(paths, cfg)?;
     let pcache = settings
@@ -126,9 +144,12 @@ pub fn start_with_auto_rollback(
     let _ = logger.info(&format!("starting llama-server ({build_id}): {cmd_str}"));
     let _ = logger.info(&format!("llama-server launch params: {launch_params}"));
 
-    match spawn_and_wait(&exe, &cmd_args, paths, cfg) {
+    match spawn_and_wait(&exe, &cmd_args, paths, cfg, should_cancel) {
         Ok(srv) => Ok(srv),
         Err(e) => {
+            if e.kind() == io::ErrorKind::Interrupted || should_cancel() {
+                return Err(e);
+            }
             if let Some(last) = cfg.runtime.last_good_build.clone()
                 && last != build_id
             {
@@ -142,7 +163,7 @@ pub fn start_with_auto_rollback(
                 let _ = logger.info(&format!(
                     "starting fallback llama-server ({fb_build}): {fb_cmd}"
                 ));
-                return spawn_and_wait(&fb_exe, &cmd_args, paths, cfg);
+                return spawn_and_wait(&fb_exe, &cmd_args, paths, cfg, should_cancel);
             }
             Err(e)
         }

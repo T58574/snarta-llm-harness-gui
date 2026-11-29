@@ -33,39 +33,44 @@ impl MainWindow {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        let bounds_dirty = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let bounds_last_change = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+
         let state_for_bounds = state.clone();
+        let bounds_dirty_cb = std::sync::Arc::clone(&bounds_dirty);
+        let bounds_last_cb = std::sync::Arc::clone(&bounds_last_change);
         cx.observe_window_bounds(window, move |_this, window, cx| {
             let wb = window.window_bounds();
-            state_for_bounds.update(cx, |s, _cx| {
-                match wb {
-                    WindowBounds::Windowed(b) => {
-                        let w = b.size.width / px(1.0);
-                        let h = b.size.height / px(1.0);
-                        let x = b.origin.x / px(1.0);
-                        let y = b.origin.y / px(1.0);
-                        if w >= 600.0 && h >= 400.0 {
-                            s.cfg.ui.window_width = Some(w);
-                            s.cfg.ui.window_height = Some(h);
-                        }
-                        if x > -3000.0 && y > -3000.0 {
-                            s.cfg.ui.window_x = Some(x);
-                            s.cfg.ui.window_y = Some(y);
-                        }
-                        s.cfg.ui.window_maximized = false;
-                        let _ = s.cfg.save(&s.paths.config_file());
+            state_for_bounds.update(cx, |s, _cx| match wb {
+                WindowBounds::Windowed(b) => {
+                    let w = b.size.width / px(1.0);
+                    let h = b.size.height / px(1.0);
+                    let x = b.origin.x / px(1.0);
+                    let y = b.origin.y / px(1.0);
+                    if w >= 600.0 && h >= 400.0 {
+                        s.cfg.ui.window_width = Some(w);
+                        s.cfg.ui.window_height = Some(h);
                     }
-                    WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => {
-                        let w = b.size.width / px(1.0);
-                        let h = b.size.height / px(1.0);
-                        if w >= 600.0 && h >= 400.0 {
-                            s.cfg.ui.window_width = Some(w);
-                            s.cfg.ui.window_height = Some(h);
-                        }
-                        s.cfg.ui.window_maximized = true;
-                        let _ = s.cfg.save(&s.paths.config_file());
+                    if x > -3000.0 && y > -3000.0 {
+                        s.cfg.ui.window_x = Some(x);
+                        s.cfg.ui.window_y = Some(y);
                     }
+                    s.cfg.ui.window_maximized = false;
+                }
+                WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => {
+                    let w = b.size.width / px(1.0);
+                    let h = b.size.height / px(1.0);
+                    if w >= 600.0 && h >= 400.0 {
+                        s.cfg.ui.window_width = Some(w);
+                        s.cfg.ui.window_height = Some(h);
+                    }
+                    s.cfg.ui.window_maximized = true;
                 }
             });
+            if let Ok(mut ts) = bounds_last_cb.lock() {
+                *ts = std::time::Instant::now();
+            }
+            bounds_dirty_cb.store(true, std::sync::atomic::Ordering::SeqCst);
         })
         .detach();
 
@@ -119,13 +124,32 @@ impl MainWindow {
             let mut last_tokenize_poll = std::time::Instant::now();
             let mut last_tokenized_text = String::new();
             let mut was_server_running = false;
+            let mut fast_poll = false;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(20))
-                    .await;
+                let tick = if fast_poll {
+                    Duration::from_millis(20)
+                } else {
+                    Duration::from_millis(120)
+                };
+                cx.background_executor().timer(tick).await;
 
-                let should_notify = this.update(cx, |this_view, cx| {
+                let poll_res = this.update(cx, |this_view, cx| {
                     let mut updated = false;
+
+                    if bounds_dirty.load(std::sync::atomic::Ordering::SeqCst)
+                        && bounds_last_change
+                            .lock()
+                            .is_ok_and(|ts| ts.elapsed() >= Duration::from_millis(600))
+                    {
+                        bounds_dirty.store(false, std::sync::atomic::Ordering::SeqCst);
+                        state_clone.update(cx, |s, _| {
+                            let _ = s.save_config();
+                        });
+                    }
+
+                    if this_view.runtime_modal.take_dirty() {
+                        updated = true;
+                    }
 
                     while let Ok((tok_text, count)) = tokenize_result_rx.try_recv() {
                         let cur = this_view.input_dock.textarea.read(cx).value().to_string();
@@ -250,11 +274,15 @@ impl MainWindow {
                     if updated {
                         cx.notify();
                     }
-                    updated
+                    let st = state_clone.read(cx);
+                    st.is_generating
+                        || st.settings_open
+                        || matches!(st.server_status, ServerStatus::Starting { .. })
                 });
 
-                if should_notify.is_err() {
-                    break;
+                match poll_res {
+                    Ok(active) => fast_poll = active,
+                    Err(_) => break,
                 }
             }
         })
@@ -305,13 +333,20 @@ impl Render for MainWindow {
         }
 
         if settings_open && (!self.prev_settings_open || self.needs_settings_sync) {
-            let (cfg_snap, models_snap) = self.state.update(cx, |s, _| {
+            let (cfg_snap, models_snap, runtime_dir) = self.state.update(cx, |s, _| {
                 if !self.prev_settings_open {
                     s.reload_config_if_changed();
                     s.rescan_models();
                 }
-                (s.cfg.clone(), s.available_models.clone())
+                (
+                    s.cfg.clone(),
+                    s.available_models.clone(),
+                    s.paths.runtime_dir(),
+                )
             });
+            if !self.prev_settings_open {
+                self.runtime_modal.refresh_installed(&runtime_dir);
+            }
             self.settings_modal
                 .sync_from_state(&cfg_snap, &models_snap, window, cx);
             self.needs_settings_sync = false;

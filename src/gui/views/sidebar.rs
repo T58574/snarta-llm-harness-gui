@@ -24,6 +24,7 @@ impl Sidebar {
         let settings_open = state.settings_open;
         let persona = state.persona.clone();
         let is_generating = state.is_generating;
+        let pending_delete = state.pending_delete_session.clone();
 
         v_flex()
             .w(SIDEBAR_WIDTH)
@@ -46,6 +47,7 @@ impl Sidebar {
                         move |_, _, cx| {
                             state_entity.update(cx, |s, cx| {
                                 s.settings_open = false;
+                                s.pending_delete_session = None;
                                 s.create_new_session();
                                 cx.notify();
                             });
@@ -125,6 +127,7 @@ impl Sidebar {
                                                 move |_, _, cx| {
                                                     state_entity.update(cx, |s, cx| {
                                                         s.settings_open = false;
+                                                        s.pending_delete_session = None;
                                                         s.switch_session(&path);
                                                         cx.notify();
                                                     });
@@ -160,23 +163,46 @@ impl Sidebar {
                                                     ),
                                             ),
                                     )
-                                    .child(
-                                        Button::new(format!("del-{}", item.id))
-                                            .ghost()
-                                            .with_size(Size::XSmall)
-                                            .icon(icons::trash())
-                                            .tooltip("Удалить сессию")
-                                            .on_click({
-                                                let state_entity = state_entity.clone();
-                                                let path = item_path;
-                                                move |_, _, cx| {
-                                                    state_entity.update(cx, |s, cx| {
-                                                        s.delete_session(&path);
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            }),
-                                    )
+                                    .child({
+                                        let is_confirming =
+                                            pending_delete.as_ref() == Some(&item_path);
+                                        if is_confirming {
+                                            Button::new(format!("del-confirm-{}", item.id))
+                                                .danger()
+                                                .with_size(Size::XSmall)
+                                                .label("Удалить?")
+                                                .tooltip("Нажмите ещё раз для удаления")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    let path = item_path;
+                                                    move |_, _, cx| {
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.pending_delete_session = None;
+                                                            s.delete_session(&path);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .into_any_element()
+                                        } else {
+                                            Button::new(format!("del-{}", item.id))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::trash())
+                                                .tooltip("Удалить сессию")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    let path = item_path;
+                                                    move |_, _, cx| {
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.pending_delete_session = Some(path.clone());
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .into_any_element()
+                                        }
+                                    })
                                     .into_any_element()
                             })
                             .collect()

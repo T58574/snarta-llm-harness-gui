@@ -5,7 +5,7 @@ use crate::paths::AppPaths;
 use crate::server::{self, LockState};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 use std::{fs, thread};
@@ -35,6 +35,7 @@ pub enum ServerProcessEvent {
         port: u16,
         model: String,
         ctx: u32,
+        active_build: Option<String>,
     },
     Failed(String),
     Exited,
@@ -52,6 +53,7 @@ pub struct ServerController {
     status: ServerStatus,
     event_rx: Option<Receiver<ServerProcessEvent>>,
     stop_tx: Option<Sender<()>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
     active_gen: Arc<AtomicU64>,
 }
 
@@ -76,6 +78,7 @@ impl ServerController {
             status,
             event_rx: None,
             stop_tx: None,
+            cancel_flag: None,
             active_gen: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -146,17 +149,30 @@ impl ServerController {
 
         let (event_tx, event_rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_flag_bg = Arc::clone(&cancel_flag);
         self.event_rx = Some(event_rx);
         self.stop_tx = Some(stop_tx);
+        self.cancel_flag = Some(cancel_flag);
 
         thread::spawn(move || {
+            let should_cancel = || {
+                cancel_flag_bg.load(Ordering::SeqCst)
+                    || active_gen.load(Ordering::SeqCst) != my_gen
+            };
             let res = server::start_with_auto_rollback(
-                &paths, &mut cfg, &logger, &meta, &settings, ctx,
+                &paths,
+                &mut cfg,
+                &logger,
+                &meta,
+                &settings,
+                ctx,
+                &should_cancel,
             );
             match res {
                 Ok(mut srv) => {
                     // Stop or supersede request may have arrived while booting
-                    if active_gen.load(Ordering::SeqCst) != my_gen || stop_rx.try_recv().is_ok() {
+                    if should_cancel() || stop_rx.try_recv().is_ok() {
                         srv.stop();
                         let _ = event_tx.send(ServerProcessEvent::Exited);
                         return;
@@ -176,7 +192,7 @@ impl ServerController {
                         host: host.clone(),
                         port,
                         model: model_file.clone(),
-                        build_id,
+                        build_id: build_id.clone(),
                         ctx,
                     };
                     if let Err(e) = lock.write(&paths.lock_file()) {
@@ -189,12 +205,11 @@ impl ServerController {
                         port,
                         model: model_file,
                         ctx,
+                        active_build: cfg.runtime.active_build.clone(),
                     });
 
                     loop {
-                        if active_gen.load(Ordering::SeqCst) != my_gen
-                            || stop_rx.try_recv().is_ok()
-                        {
+                        if should_cancel() || stop_rx.try_recv().is_ok() {
                             break;
                         }
                         if let Ok(Some(_)) = srv.try_wait() {
@@ -230,6 +245,9 @@ impl ServerController {
 
     pub fn stop(&mut self) {
         self.active_gen.fetch_add(1, Ordering::SeqCst);
+        if let Some(flag) = self.cancel_flag.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
         if let Some(stop_tx) = self.stop_tx.take() {
             let _ = stop_tx.send(());
         }
@@ -255,7 +273,11 @@ impl ServerController {
                         port,
                         model,
                         ctx,
+                        active_build,
                     } => {
+                        if let Some(build) = active_build {
+                            self.cfg.runtime.active_build = Some(build);
+                        }
                         self.status = ServerStatus::Running {
                             pid,
                             host,
@@ -288,7 +310,7 @@ impl ServerController {
                 }
             }
             ServerStatus::Stopped | ServerStatus::Error(_) => {
-                if let Some(lock) = LockState::read_active(&self.paths.lock_file()) {
+                if let Some(lock) = LockState::read_if_pid_alive(&self.paths.lock_file()) {
                     self.status = ServerStatus::Running {
                         pid: lock.server_pid,
                         host: lock.host,
@@ -308,14 +330,19 @@ impl ServerController {
 /// Terminate any active llama-server process and remove its lock file.
 pub fn stop_server_process(paths: &AppPaths, fallback_pid: Option<u32>) {
     let lock_path = paths.lock_file();
-    let lock_pid = LockState::read_active(&lock_path).map(|l| l.server_pid);
+    let lock_pid = LockState::read_if_pid_alive(&lock_path).map(|l| l.server_pid);
     let target_pid = lock_pid.or(fallback_pid);
 
     if let Some(pid) = target_pid {
         #[cfg(windows)]
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
         #[cfg(not(windows))]
         let _ = std::process::Command::new("kill")
             .args(["-9", &pid.to_string()])

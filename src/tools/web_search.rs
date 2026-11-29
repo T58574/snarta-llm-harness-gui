@@ -35,24 +35,42 @@ pub fn execute_search_cascade(
         ));
     }
 
-    let default_order = ["tavily", "parallel", "exa"];
-    let providers_to_try: Vec<&str> =
-        if let Some(pref) = preferred_provider.filter(|p| !p.is_empty()) {
-            let mut order = vec![pref];
-            for p in default_order {
-                if p != pref {
-                    order.push(p);
-                }
+    let settings = crate::tools::get_external_service_settings();
+    let cfg_provider = settings.search_provider.trim().to_ascii_lowercase();
+    let effective_pref = preferred_provider
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("cascade"))
+        .or_else(|| {
+            (!cfg_provider.is_empty() && cfg_provider != "cascade")
+                .then_some(cfg_provider.as_str())
+        });
+
+    let base_order: Vec<String> = if settings.cascade_order.is_empty() {
+        vec![
+            "tavily".to_string(),
+            "parallel".to_string(),
+            "exa".to_string(),
+        ]
+    } else {
+        settings.cascade_order.clone()
+    };
+
+    let providers_to_try: Vec<String> = if let Some(pref) = effective_pref {
+        let mut order = vec![pref.to_string()];
+        for p in base_order {
+            if !p.eq_ignore_ascii_case(pref) {
+                order.push(p);
             }
-            order
-        } else {
-            default_order.to_vec()
-        };
+        }
+        order
+    } else {
+        base_order
+    };
 
     let mut last_err = String::from("no API keys configured for web search");
 
     for p in providers_to_try {
-        match p {
+        match p.to_ascii_lowercase().as_str() {
             "tavily" => {
                 if let Some(key) = tavily_key.filter(|k| !k.is_empty()) {
                     match search_tavily(clean_query, key, max_results) {
@@ -63,7 +81,7 @@ pub fn execute_search_cascade(
             }
             "parallel" => {
                 if let Some(key) = parallel_key.filter(|k| !k.is_empty()) {
-                    match search_parallel(clean_query, key, max_results) {
+                    match search_parallel(clean_query, key, max_results, &settings.parallel_mode) {
                         Ok(res) => return Ok(res),
                         Err(e) => last_err = format!("Parallel.ai: {e}"),
                     }
@@ -71,7 +89,7 @@ pub fn execute_search_cascade(
             }
             "exa" => {
                 if let Some(key) = exa_key.filter(|k| !k.is_empty()) {
-                    match search_exa(clean_query, key, max_results) {
+                    match search_exa(clean_query, key, max_results, &settings.exa_mode) {
                         Ok(res) => return Ok(res),
                         Err(e) => last_err = format!("Exa.ai: {e}"),
                     }
@@ -130,15 +148,21 @@ fn search_tavily(query: &str, api_key: &str, max_results: usize) -> io::Result<S
     })
 }
 
-fn search_parallel(query: &str, api_key: &str, max_results: usize) -> io::Result<SearchOutcome> {
+fn search_parallel(
+    query: &str,
+    api_key: &str,
+    max_results: usize,
+    mode: &str,
+) -> io::Result<SearchOutcome> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(DEFAULT_SEARCH_TIMEOUT_SECS)))
         .build()
         .into();
 
+    let effective_mode = if mode.trim().is_empty() { "fast" } else { mode.trim() };
     let body = json!({
         "query": query,
-        "mode": "fast",
+        "mode": effective_mode,
         "max_results": max_results.min(10)
     });
 
@@ -177,15 +201,21 @@ fn search_parallel(query: &str, api_key: &str, max_results: usize) -> io::Result
     })
 }
 
-fn search_exa(query: &str, api_key: &str, max_results: usize) -> io::Result<SearchOutcome> {
+fn search_exa(
+    query: &str,
+    api_key: &str,
+    max_results: usize,
+    mode: &str,
+) -> io::Result<SearchOutcome> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(DEFAULT_SEARCH_TIMEOUT_SECS)))
         .build()
         .into();
 
+    let effective_mode = if mode.trim().is_empty() { "auto" } else { mode.trim() };
     let body = json!({
         "query": query,
-        "type": "auto",
+        "type": effective_mode,
         "numResults": max_results.min(10),
         "contents": { "text": true }
     });

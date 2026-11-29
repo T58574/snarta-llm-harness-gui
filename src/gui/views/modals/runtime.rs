@@ -1,5 +1,9 @@
 use crate::gui::icons::icons;
 use crate::gui::state::AppState;
+use crate::gui::theme::{
+    COLOR_ACCENT_GREEN, COLOR_ACCENT_ORANGE, COLOR_BG_ELEVATED, COLOR_BORDER, COLOR_DANGER,
+    COLOR_TEXT_MUTED,
+};
 use crate::runtime::install::{
     self, InstallProgress, InstalledBuild, download_and_install_with_reporter, list_installed,
     remove_old_builds,
@@ -20,6 +24,7 @@ pub struct RuntimeState {
     pub is_installing: bool,
     pub install_status: Option<String>,
     pub clean_status: Option<String>,
+    pub dirty: bool,
 }
 
 #[derive(Clone)]
@@ -39,8 +44,20 @@ impl RuntimeModal {
                 is_installing: false,
                 install_status: None,
                 clean_status: None,
+                dirty: false,
             })),
         }
+    }
+
+    pub fn refresh_installed(&self, runtime_dir: &std::path::Path) {
+        let builds = list_installed(runtime_dir).unwrap_or_default();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.installed = builds;
+    }
+
+    pub fn take_dirty(&self) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut guard.dirty)
     }
 
     pub fn render(
@@ -62,8 +79,7 @@ impl RuntimeModal {
             install_status,
             clean_status,
         ) = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.installed = list_installed(&state.paths.runtime_dir()).unwrap_or_default();
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             (
                 guard.installed.clone(),
                 guard.candidates.clone(),
@@ -78,10 +94,16 @@ impl RuntimeModal {
         v_flex()
             .w_full()
             .gap_4()
+            .pb_4()
             // Installed builds section
             .child(
                 v_flex()
-                    .gap_2()
+                    .p_3p5()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .gap_2p5()
                     .child(
                         h_flex()
                             .justify_between()
@@ -116,9 +138,14 @@ impl RuntimeModal {
                                                 Ok((count, freed)) => {
                                                     let freed_str = install::format_bytes(freed);
                                                     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                                                    guard.clean_status = Some(format!(
-                                                        "Очищено {count} старых сборок (освобождено {freed_str})"
-                                                    ));
+                                                    guard.clean_status = Some(if count == 0 {
+                                                        "Старых сборок для удаления не найдено".to_string()
+                                                    } else {
+                                                        format!(
+                                                            "Очищено {} (освобождено {freed_str})",
+                                                            format_old_builds_count(count)
+                                                        )
+                                                    });
                                                     guard.installed =
                                                         list_installed(&runtime_dir)
                                                             .unwrap_or_default();
@@ -145,17 +172,20 @@ impl RuntimeModal {
                             ),
                     )
                     .children(clean_status.map(|msg| {
+                        let is_err = msg.starts_with("Ошибка");
                         div()
                             .text_size(rems(0.8))
-                            .text_color(cx.theme().primary)
+                            .text_color(if is_err {
+                                COLOR_DANGER
+                            } else {
+                                COLOR_ACCENT_GREEN
+                            })
                             .child(msg)
                     }))
                     .child(
                         v_flex()
                             .id("installed-scroll")
-                            .max_h(rems(9.0))
-                            .overflow_y_scroll()
-                            .gap_1()
+                            .gap_1p5()
                             .children(if installed.is_empty() {
                                 vec![div()
                                     .p_2()
@@ -212,11 +242,13 @@ impl RuntimeModal {
                                                     .children(if is_last_good {
                                                         Some(
                                                             div()
-                                                                .text_size(rems(0.75))
-                                                                .text_color(
-                                                                    cx.theme().muted_foreground,
-                                                                )
-                                                                .child("[Последняя рабочая]"),
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .bg(COLOR_ACCENT_GREEN.opacity(0.14))
+                                                                .text_size(rems(0.72))
+                                                                .text_color(COLOR_ACCENT_GREEN)
+                                                                .child("Последняя рабочая"),
                                                         )
                                                     } else {
                                                         None
@@ -269,7 +301,12 @@ impl RuntimeModal {
             // Remote releases section
             .child(
                 v_flex()
-                    .gap_2()
+                    .p_3p5()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .gap_2p5()
                     .child(
                         h_flex()
                             .justify_between()
@@ -333,6 +370,7 @@ impl RuntimeModal {
                                                         ));
                                                     }
                                                 }
+                                                guard.dirty = true;
                                             });
                                             state_entity.update(cx, |_, cx| cx.notify());
                                         }
@@ -340,24 +378,35 @@ impl RuntimeModal {
                             ),
                     )
                     .children(fetch_status.map(|msg| {
+                        let is_err = msg.starts_with("Ошибка");
                         div()
                             .text_size(rems(0.8))
-                            .text_color(cx.theme().muted_foreground)
+                            .text_color(if is_err {
+                                COLOR_DANGER
+                            } else {
+                                COLOR_TEXT_MUTED
+                            })
                             .child(msg)
                     }))
                     .children(install_status.map(|msg| {
+                        let color = if msg.starts_with("Ошибка") {
+                            COLOR_DANGER
+                        } else if msg.starts_with("Сборка ") || msg.starts_with("Установка завершена")
+                        {
+                            COLOR_ACCENT_GREEN
+                        } else {
+                            COLOR_ACCENT_ORANGE
+                        };
                         div()
                             .text_size(rems(0.8))
-                            .text_color(cx.theme().primary)
+                            .text_color(color)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(msg)
                     }))
                     .child(
                         v_flex()
                             .id("candidates-scroll")
-                            .max_h(rems(10.0))
-                            .overflow_y_scroll()
-                            .gap_1()
+                            .gap_1p5()
                             .children(if candidates.is_empty() {
                                 vec![div()
                                     .p_2()
@@ -456,10 +505,12 @@ impl RuntimeModal {
                                                                                     pct,
                                                                                 } => {
                                                                                     let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
-                                                                                    let tot_mb = total as f64 / (1024.0 * 1024.0);
-                                                                                    g.install_status = Some(format!(
-                                                                                        "Загрузка {pct}% ({dl_mb:.1}/{tot_mb:.1} MB)..."
-                                                                                    ));
+                                                                                    g.install_status = Some(if total > 0 {
+                                                                                        let tot_mb = total as f64 / (1024.0 * 1024.0);
+                                                                                        format!("Загрузка {pct}% ({dl_mb:.1}/{tot_mb:.1} MB)...")
+                                                                                    } else {
+                                                                                        format!("Загрузка ({dl_mb:.1} MB)...")
+                                                                                    });
                                                                                 }
                                                                                 InstallProgress::Extracting => {
                                                                                     g.install_status = Some(
@@ -477,6 +528,7 @@ impl RuntimeModal {
                                                                                     );
                                                                                 }
                                                                             }
+                                                                            g.dirty = true;
                                                                         }
                                                                     },
                                                                 );
@@ -500,6 +552,7 @@ impl RuntimeModal {
                                                                         ));
                                                                     }
                                                                 }
+                                                                guard.dirty = true;
                                                             });
                                                             state_entity.update(cx, |_, cx| cx.notify());
                                                         }
@@ -512,6 +565,21 @@ impl RuntimeModal {
                     ),
             )
     }
+}
+
+fn format_old_builds_count(n: usize) -> String {
+    let rem100 = n % 100;
+    let rem10 = n % 10;
+    let word = if (11..=14).contains(&rem100) {
+        "старых сборок"
+    } else if rem10 == 1 {
+        "старую сборку"
+    } else if (2..=4).contains(&rem10) {
+        "старые сборки"
+    } else {
+        "старых сборок"
+    };
+    format!("{n} {word}")
 }
 
 #[cfg(test)]

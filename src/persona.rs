@@ -418,7 +418,15 @@ pub fn save_structured_persona(personas_dir: &Path, input: &PersonaSaveInput) ->
     let slug = sanitize_persona_slug(display);
     let target_stem = match &input.existing_file_stem {
         Some(stem) if stem == DEFAULT_PERSONA_NAME => DEFAULT_PERSONA_NAME.to_string(),
-        Some(stem) if !stem.is_empty() => stem.clone(),
+        Some(stem)
+            if !stem.is_empty()
+                && !stem.contains("..")
+                && !stem.contains('/')
+                && !stem.contains('\\')
+                && !stem.contains(':') =>
+        {
+            stem.clone()
+        }
         _ => format!("persona_{slug}"),
     };
     let target_path = personas_dir.join(format!("{target_stem}.md"));
@@ -446,7 +454,7 @@ fn cleanup_old_avatars(
     keep_av: Option<&str>,
     keep_bg: Option<&str>,
 ) {
-    let prefix = format!("persona_{safe_slug}");
+    let prefix = format!("persona_{safe_slug}_");
     if let Ok(entries) = fs::read_dir(avatars_dir) {
         for entry in entries.flatten() {
             if let Some(fname) = entry.file_name().to_str()
@@ -463,6 +471,7 @@ fn cleanup_old_avatars(
 /// Crops a square avatar from `src_path` with `zoom` (1.0..=4.0) and normalized pan (`-1.0..=1.0`),
 /// saving a 256x256 avatar PNG and a softly blurred 320x320 atmospheric backdrop PNG with a unique
 /// timestamped filename under `personas_dir/avatars/` so GPUI never serves stale cached paths.
+#[cfg(test)]
 pub fn crop_and_save_avatar(
     src_path: &Path,
     personas_dir: &Path,

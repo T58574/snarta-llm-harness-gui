@@ -147,7 +147,8 @@ impl TaskManager {
         }
     }
 
-    pub fn format_list(&self) -> String {
+    pub fn format_list(&self, life_dir: &Path) -> String {
+        self.ensure_loaded(life_dir);
         let list = self.list_tasks();
         if list.is_empty() {
             return "Task list is empty.".to_string();

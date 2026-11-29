@@ -311,10 +311,10 @@ impl Config {
         if path.is_file() {
             let raw = fs::read_to_string(path)?;
             let mut cfg: Self = toml::from_str(&raw).map_err(|e| invalid_input(e.to_string()))?;
-            if let Some(ceiling) = cfg.server.default_max_ctx_ceiling {
-                if cfg.vram.max_ctx_ceiling == DEFAULT_MAX_CTX_CEILING {
-                    cfg.vram.max_ctx_ceiling = ceiling;
-                }
+            if let Some(ceiling) = cfg.server.default_max_ctx_ceiling
+                && cfg.vram.max_ctx_ceiling == DEFAULT_MAX_CTX_CEILING
+            {
+                cfg.vram.max_ctx_ceiling = ceiling;
             }
             cfg.validate()?;
             crate::tools::sync_config_keys(&cfg.search, &cfg.firecrawl);

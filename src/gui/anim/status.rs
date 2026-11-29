@@ -1,4 +1,4 @@
-use super::{DUR_BREATHING, DUR_PULSE};
+use super::DUR_BREATHING;
 use crate::gui::theme::COLOR_ACCENT_GREEN;
 use gpui::*;
 use gpui_component::h_flex;
@@ -28,28 +28,4 @@ pub fn render_server_online_dot(id: &'static str) -> impl IntoElement {
                     },
                 ),
         )
-}
-
-/// Applies an alert breathing pulse to the VRAM badge when VRAM is near capacity or spilling into RAM.
-pub fn apply_vram_pulse<E: Styled + IntoElement + 'static>(
-    element: E,
-    is_danger: bool,
-    danger_color: Hsla,
-) -> AnyElement {
-    if !is_danger {
-        return element.into_any_element();
-    }
-
-    element
-        .with_animation(
-            "vram-danger-pulse",
-            Animation::new(DUR_PULSE)
-                .repeat()
-                .with_easing(bounce(ease_in_out)),
-            move |el, delta| {
-                let alpha = 0.35 + delta * 0.65;
-                el.border_color(danger_color.opacity(alpha))
-            },
-        )
-        .into_any_element()
 }

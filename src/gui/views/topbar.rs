@@ -67,6 +67,12 @@ impl TopBar {
 
         let vram_total_gb = (vram_total + 512) / 1024;
         let vram_used_gb = vram_used as f64 / 1024.0;
+        let server_label = match &server_status {
+            ServerStatus::Running { .. } => "Сервер",
+            ServerStatus::Starting { .. } => "Запуск…",
+            ServerStatus::Error(_) => "Ошибка",
+            ServerStatus::Stopped => "Офлайн",
+        };
         let is_maximized = window.is_maximized();
         let is_windows = cfg!(target_os = "windows");
         let is_linux = cfg!(target_os = "linux");
@@ -119,7 +125,7 @@ impl TopBar {
                                 div()
                                     .w(px(8.0))
                                     .h(px(8.0))
-                                    .rounded_full()
+                                    .rounded(px(2.5))
                                     .bg(COLOR_ACCENT_ORANGE),
                             )
                             .child(
@@ -215,16 +221,22 @@ impl TopBar {
                                         div()
                                             .text_size(rems(0.76))
                                             .text_color(COLOR_TEXT_PRIMARY)
-                                            .child(format!(
-                                                "Система · {vram_used_gb:.1}/{vram_total_gb}G"
-                                            )),
+                                            .child(server_label),
                                     )
                                     .child(
                                         div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(vram_color),
+                                            .text_size(rems(0.74))
+                                            .text_color(COLOR_TEXT_MUTED)
+                                            .child("·"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(rems(0.76))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(vram_color)
+                                            .child(format!(
+                                                "VRAM {vram_used_gb:.1}/{vram_total_gb}G"
+                                            )),
                                     )
                                     .child(if system_menu_open {
                                         icons::chevron_down().with_size(Size::XSmall)
@@ -561,7 +573,7 @@ impl TopBar {
 /// Formats context token count into a compact human-friendly string (e.g. 32768 -> "32k", 4120 -> "4.0k", 500 -> "500").
 pub fn format_compact_ctx(val: u32) -> String {
     if val >= 1024 {
-        if val % 1024 == 0 {
+        if val.is_multiple_of(1024) {
             format!("{}k", val / 1024)
         } else {
             let k = val as f64 / 1024.0;

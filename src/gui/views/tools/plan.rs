@@ -254,7 +254,7 @@ pub fn render_task_card(trace: &ToolTrace, _is_streaming: bool) -> AnyElement {
                             };
 
                             let clean_label = line_str
-                                .trim_start_matches(&['[', ']', 'x', '>', '!', ' '])
+                                .trim_start_matches(['[', ']', 'x', '>', '!', ' '])
                                 .trim()
                                 .to_string();
 

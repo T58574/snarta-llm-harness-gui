@@ -88,6 +88,13 @@ pub fn load_image_file(path: &Path) -> io::Result<ImageAttachment> {
             format!("File not found: {}", path.display()),
         ));
     }
+    let meta = fs::metadata(path)?;
+    if meta.len() > MAX_IMAGE_BYTES as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Image exceeds 20 MB limit: {} bytes", meta.len()),
+        ));
+    }
     let bytes = fs::read(path)?;
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err(io::Error::new(

@@ -54,6 +54,10 @@ pub fn remove_old_builds(
     let mut count = 0;
     let mut freed = 0;
     for b in builds {
+        // Never delete the root runtime_dir itself (e.g. standalone "local" fallback build).
+        if b.dir == runtime_dir || b.build_id == "local" {
+            continue;
+        }
         if active_build != Some(&b.build_id) && fs::remove_dir_all(&b.dir).is_ok() {
             count += 1;
             freed += b.size_bytes;
@@ -227,11 +231,24 @@ where
         .call()
         .map_err(|e| io::Error::other(format!("download failed: {e}")))?;
 
+    let header_len = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let total_bytes = if header_len > 0 {
+        header_len
+    } else {
+        expected_bytes
+    };
+
     let mut reader = resp.body_mut().as_reader();
     let mut file = File::create(dest)?;
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
     let mut downloaded: u64 = 0;
     let mut last_pct: u64 = 101;
+    let mut last_reported_mb: u64 = 0;
 
     loop {
         let n = reader.read(&mut buf)?;
@@ -241,11 +258,18 @@ where
         file.write_all(&buf[..n])?;
         downloaded += n as u64;
 
-        if let Some(pct) = (downloaded * 100).checked_div(expected_bytes)
-            && pct != last_pct
-        {
-            last_pct = pct;
-            on_progress(downloaded, expected_bytes, pct as u8);
+        if let Some(raw_pct) = downloaded.saturating_mul(100).checked_div(total_bytes) {
+            let pct = raw_pct.min(100);
+            if pct != last_pct {
+                last_pct = pct;
+                on_progress(downloaded, total_bytes, pct as u8);
+            }
+        } else {
+            let mb = downloaded / (1024 * 1024);
+            if mb != last_reported_mb {
+                last_reported_mb = mb;
+                on_progress(downloaded, 0, 0);
+            }
         }
     }
     file.flush()

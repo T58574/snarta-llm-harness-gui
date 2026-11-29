@@ -397,7 +397,7 @@ fn run_tool(
             let item = TaskManager::global().create_task(life_dir, sub, desc)?;
             Ok(format!("Task created #{}: {}", item.id, item.subject))
         }
-        "task_list" => Ok(TaskManager::global().format_list()),
+        "task_list" => Ok(TaskManager::global().format_list(life_dir)),
         "task_update" => {
             let id = args["id"].as_u64().unwrap_or(0) as usize;
             let st_str = args["status"].as_str().unwrap_or("");

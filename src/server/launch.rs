@@ -74,9 +74,17 @@ impl ManagedServer {
 
         let pid = child.id();
         #[cfg(windows)]
-        let job_handle = attach_kill_on_close_job(&child)?;
+        let job_handle = match attach_kill_on_close_job(&child) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
 
         let telemetry = Arc::new(Mutex::new(ServerTelemetry::default()));
+        let log_lock = Arc::new(Mutex::new(()));
         for s in [
             child.stdout.take().map(|s| Box::new(s) as _),
             child.stderr.take().map(|s| Box::new(s) as _),
@@ -89,6 +97,7 @@ impl ManagedServer {
                 log_path.to_path_buf(),
                 log_max_bytes,
                 Arc::clone(&telemetry),
+                Arc::clone(&log_lock),
             );
         }
         Ok(Self {
@@ -127,6 +136,7 @@ fn spawn_log_reader(
     log_path: std::path::PathBuf,
     max: u64,
     t: Arc<Mutex<ServerTelemetry>>,
+    log_lock: Arc<Mutex<()>>,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(s).lines().map_while(Result::ok) {
@@ -136,6 +146,7 @@ fn spawn_log_reader(
             if let Ok(mut guard) = t.lock() {
                 parse_telemetry_line(&line, &mut guard);
             }
+            let _guard = log_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = rotate_if_needed(&log_path, max);
             if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_path) {
                 let _ = writeln!(f, "{line}");
@@ -231,14 +242,21 @@ pub fn is_server_healthy(host: &str, port: u16) -> bool {
         .is_ok_and(|r| r.status().as_u16() == 200)
 }
 
-pub fn wait_until_healthy(
+pub fn wait_until_healthy_cancellable(
     srv: &mut ManagedServer,
     host: &str,
     port: u16,
     timeout_secs: u64,
+    should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(timeout_secs) {
+        if should_cancel() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "server startup cancelled",
+            ));
+        }
         if let Some(s) = srv.try_wait()? {
             return Err(io::Error::other(format!("llama-server exited with {s}")));
         }

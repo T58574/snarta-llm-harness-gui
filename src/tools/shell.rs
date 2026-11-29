@@ -91,6 +91,7 @@ impl ShellJobManager {
         let is_finished = Arc::new(AtomicBool::new(false));
         let exit_status = Arc::new(Mutex::new(None));
 
+        const MAX_JOB_OUTPUT_BYTES: usize = 1024 * 1024;
         let out_handle = stdout.map(|mut so| {
             let buf = Arc::clone(&stdout_buf);
             thread::spawn(move || {
@@ -100,9 +101,20 @@ impl ShellJobManager {
                         break;
                     }
                     let text = String::from_utf8_lossy(&chunk[..n]);
-                    if let Ok(mut g) = buf.lock() {
-                        g.push_str(&text);
-                    }
+                    if let Ok(mut g) = buf.lock()
+                        && g.len() < MAX_JOB_OUTPUT_BYTES {
+                            let rem = MAX_JOB_OUTPUT_BYTES - g.len();
+                            if text.len() <= rem {
+                                g.push_str(&text);
+                            } else {
+                                let mut cut = rem;
+                                while cut > 0 && !text.is_char_boundary(cut) {
+                                    cut -= 1;
+                                }
+                                g.push_str(&text[..cut]);
+                                g.push_str("\n... [output truncated at 1 MiB]\n");
+                            }
+                        }
                 }
             })
         });
@@ -117,15 +129,25 @@ impl ShellJobManager {
                         break;
                     }
                     let text = String::from_utf8_lossy(&chunk[..n]);
-                    if let Ok(mut g) = buf.lock() {
-                        if !wrote_header {
-                            if !g.is_empty() {
-                                g.push_str("\n[stderr]\n");
+                    if let Ok(mut g) = buf.lock()
+                        && g.len() < MAX_JOB_OUTPUT_BYTES {
+                            if !wrote_header {
+                                if !g.is_empty() {
+                                    g.push_str("\n[stderr]\n");
+                                }
+                                wrote_header = true;
                             }
-                            wrote_header = true;
+                            let rem = MAX_JOB_OUTPUT_BYTES.saturating_sub(g.len());
+                            if text.len() <= rem {
+                                g.push_str(&text);
+                            } else {
+                                let mut cut = rem;
+                                while cut > 0 && !text.is_char_boundary(cut) {
+                                    cut -= 1;
+                                }
+                                g.push_str(&text[..cut]);
+                            }
                         }
-                        g.push_str(&text);
-                    }
                 }
             })
         });
@@ -187,7 +209,7 @@ impl ShellJobManager {
         byte_cursor: usize,
     ) -> io::Result<(String, usize, bool)> {
         let job = {
-            let map = self.jobs.lock().unwrap();
+            let map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             map.get(job_id).cloned().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -197,7 +219,11 @@ impl ShellJobManager {
         };
 
         let is_done = job.is_finished.load(Ordering::SeqCst);
-        let full = job.stdout_buf.lock().unwrap().clone();
+        let full = job
+            .stdout_buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
 
         let available = full.len();
         let chunk = if byte_cursor >= available {
@@ -215,7 +241,7 @@ impl ShellJobManager {
 
     pub fn kill_job(&self, job_id: &str) -> io::Result<String> {
         let job = {
-            let map = self.jobs.lock().unwrap();
+            let map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             map.get(job_id).cloned().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
