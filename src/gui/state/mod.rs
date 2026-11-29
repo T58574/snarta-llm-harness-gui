@@ -99,6 +99,9 @@ pub struct AppState {
     pub streaming_steps: Vec<TurnStep>,
     pub collapsed_reasoning: HashSet<String>,
     pub expanded_turn_menus: HashSet<usize>,
+    pub editing_turn: Option<usize>,
+    pub pending_input_restore: Option<String>,
+    pub pending_title_request: Option<(PathBuf, String, String)>,
     pub is_generating: bool,
     pub attached_images: Vec<PathBuf>,
     pub sidebar_open: bool,
@@ -167,6 +170,9 @@ impl AppState {
             streaming_steps: Vec::new(),
             collapsed_reasoning: HashSet::new(),
             expanded_turn_menus: HashSet::new(),
+            editing_turn: None,
+            pending_input_restore: None,
+            pending_title_request: None,
             is_generating: false,
             attached_images: Vec::new(),
             sidebar_open: true,
@@ -264,6 +270,7 @@ impl AppState {
         {
             self.collapsed_reasoning.clear();
             self.expanded_turn_menus.clear();
+            self.editing_turn = None;
             self.needs_scroll_to_bottom = true;
             self.stick_to_bottom = true;
         }
@@ -281,6 +288,7 @@ impl AppState {
         {
             self.collapsed_reasoning.clear();
             self.expanded_turn_menus.clear();
+            self.editing_turn = None;
             self.needs_scroll_to_bottom = true;
             self.stick_to_bottom = true;
         }
@@ -297,6 +305,7 @@ impl AppState {
         {
             Ok(was_active) => {
                 if was_active {
+                    self.editing_turn = None;
                     self.needs_scroll_to_bottom = true;
                 }
             }
@@ -304,6 +313,108 @@ impl AppState {
                 self.status_notice = Some(format!("Failed to delete session: {e}"));
             }
         }
+    }
+
+    pub fn apply_generated_title(&mut self, path: &Path, title: &str) {
+        if self.workspace.session.path == path {
+            let _ = self.workspace.session.set_title(title);
+        } else {
+            let _ = crate::chat::session::Session::update_title_on_disk(path, title);
+        }
+        self.workspace.reload_sessions(&self.paths);
+    }
+
+    pub fn start_editing_turn(&mut self, idx: usize) {
+        if self.is_generating || idx >= self.workspace.session.turns.len() {
+            return;
+        }
+        self.editing_turn = Some(idx);
+    }
+
+    pub fn cancel_editing_turn(&mut self) {
+        self.editing_turn = None;
+    }
+
+    /// Rolls back the conversation at `idx`:
+    /// - For a user turn: truncates `idx..` and restores its text/images into the input dock
+    ///   so the user can revise or discard it.
+    /// - For an assistant turn: keeps `0..=idx` and truncates all subsequent turns.
+    pub fn rollback_to_turn(&mut self, idx: usize) {
+        if self.is_generating || idx >= self.workspace.session.turns.len() {
+            return;
+        }
+        let turn = self.workspace.session.turns[idx].clone();
+        self.editing_turn = None;
+        self.expanded_turn_menus.clear();
+        self.collapsed_reasoning.clear();
+
+        if turn.role == "user" {
+            let imgs = turn.effective_images();
+            let _ = self.workspace.session.truncate_to(idx);
+            self.pending_input_restore = Some(turn.content);
+            if !imgs.is_empty() {
+                self.attached_images = imgs.into_iter().map(PathBuf::from).collect();
+            }
+        } else {
+            let _ = self.workspace.session.truncate_to(idx + 1);
+        }
+
+        self.workspace.reload_sessions(&self.paths);
+        self.recalculate_used_ctx();
+        self.needs_scroll_to_bottom = true;
+        self.stick_to_bottom = true;
+    }
+
+    /// Commits an inline edit to turn `idx`:
+    /// - For a user turn: truncates from `idx` onward, preserves its attached images,
+    ///   and sends the edited message to regenerate the response.
+    /// - For an assistant turn: updates its content in-place and rewrites the session file.
+    pub fn commit_edited_turn(&mut self, idx: usize, new_content: String) {
+        if self.is_generating || idx >= self.workspace.session.turns.len() {
+            self.editing_turn = None;
+            return;
+        }
+        let trimmed = new_content.trim().to_string();
+        let role = self.workspace.session.turns[idx].role.clone();
+        let imgs = self.workspace.session.turns[idx].effective_images();
+
+        if trimmed.is_empty() && imgs.is_empty() {
+            self.editing_turn = None;
+            return;
+        }
+
+        self.editing_turn = None;
+        self.expanded_turn_menus.clear();
+
+        if role == "user" {
+            self.collapsed_reasoning.clear();
+            let _ = self.workspace.session.truncate_to(idx);
+            self.attached_images = imgs.into_iter().map(PathBuf::from).collect();
+            self.workspace.reload_sessions(&self.paths);
+            self.send_message(trimmed);
+        } else {
+            let _ = self.workspace.session.edit_turn_content(idx, trimmed);
+            self.workspace.reload_sessions(&self.paths);
+            self.recalculate_used_ctx();
+        }
+    }
+
+    /// Truncates from assistant turn `idx` onward and regenerates the response
+    /// from the preceding conversation history.
+    pub fn regenerate_from_assistant_turn(&mut self, idx: usize) {
+        if self.is_generating || idx >= self.workspace.session.turns.len() {
+            return;
+        }
+        if self.workspace.session.turns[idx].role != "assistant" {
+            return;
+        }
+        self.editing_turn = None;
+        self.expanded_turn_menus.clear();
+        self.collapsed_reasoning.clear();
+        let _ = self.workspace.session.truncate_to(idx);
+        self.workspace.reload_sessions(&self.paths);
+        self.recalculate_used_ctx();
+        self.start_agent_generation();
     }
 
     pub fn switch_persona(&mut self, persona_name: &str) {

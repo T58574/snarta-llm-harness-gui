@@ -42,13 +42,14 @@ impl AppState {
                 steps,
             };
             let _ = self.workspace.session.append_turn_with_tools(turn);
+            self.workspace.reload_sessions(&self.paths);
         }
         self.active_stream = None;
     }
 
     /// Drains any pending events from the active agent stream, updating session
     /// turns, streaming buffers, and scroll flags. Returns true if state changed.
-    pub fn poll_agent_events(&mut self, is_near_bottom: bool) -> bool {
+    pub fn poll_agent_events(&mut self, _is_near_bottom: bool) -> bool {
         if !self.is_generating {
             return false;
         }
@@ -166,12 +167,23 @@ impl AppState {
                             pt.saturating_add(completion_tokens.unwrap_or(0));
                     }
                     let _ = self.workspace.session.append_turn_with_tools(turn);
+                    self.workspace.reload_sessions(&self.paths);
+                    if self.workspace.session.turns.len() == 2
+                        && self.workspace.session.turns[0].role == "user"
+                        && self.workspace.session.turns[1].role == "assistant"
+                    {
+                        self.pending_title_request = Some((
+                            self.workspace.session.path.clone(),
+                            self.workspace.session.turns[0].content.clone(),
+                            self.workspace.session.turns[1].content.clone(),
+                        ));
+                    }
                     self.streaming_content.clear();
                     self.streaming_reasoning.clear();
                     self.streaming_tools.clear();
                     self.streaming_steps.clear();
                     self.active_stream = None;
-                    if self.cfg.ui.auto_scroll && (is_near_bottom || self.stick_to_bottom) {
+                    if self.cfg.ui.auto_scroll && self.stick_to_bottom {
                         self.needs_scroll_to_bottom = true;
                     }
                     break;
@@ -180,6 +192,7 @@ impl AppState {
                     self.is_generating = false;
                     if let Some(turn) = partial_turn {
                         let _ = self.workspace.session.append_turn_with_tools(turn);
+                        self.workspace.reload_sessions(&self.paths);
                     }
                     self.streaming_content.clear();
                     self.streaming_reasoning.clear();
@@ -214,12 +227,13 @@ impl AppState {
                         steps,
                     };
                     let _ = self.workspace.session.append_turn_with_tools(turn);
+                    self.workspace.reload_sessions(&self.paths);
                     self.streaming_content.clear();
                     self.streaming_reasoning.clear();
                     self.streaming_tools.clear();
                     self.streaming_steps.clear();
                     self.active_stream = None;
-                    if self.cfg.ui.auto_scroll && (is_near_bottom || self.stick_to_bottom) {
+                    if self.cfg.ui.auto_scroll && self.stick_to_bottom {
                         self.needs_scroll_to_bottom = true;
                     }
                     break;
@@ -227,7 +241,7 @@ impl AppState {
             }
         }
 
-        if stream_had_delta && self.cfg.ui.auto_scroll && (is_near_bottom || self.stick_to_bottom) {
+        if stream_had_delta && self.cfg.ui.auto_scroll && self.stick_to_bottom {
             self.needs_scroll_to_bottom = true;
         }
 
@@ -363,6 +377,30 @@ impl AppState {
             steps: Vec::new(),
         };
         let _ = self.workspace.session.append_turn_with_tools(user_turn);
+        self.workspace.reload_sessions(&self.paths);
+
+        self.start_agent_generation();
+    }
+
+    pub(crate) fn start_agent_generation(&mut self) {
+        if self.is_generating {
+            return;
+        }
+        self.reload_config_if_changed();
+        self.refresh_server_status();
+        if let ServerStatus::Running { ctx, .. } = self.server_status
+            && ctx > 0
+        {
+            self.vram.active_ctx = ctx;
+        }
+        let is_running = matches!(self.server_status, ServerStatus::Running { .. })
+            || server::LockState::read_active(&self.paths.lock_file()).is_some();
+        if !is_running {
+            self.status_notice = Some(
+                "Сервер llama.cpp не запущен. Запустите модель перед генерацией.".to_string(),
+            );
+            return;
+        }
 
         let (messages, used_toks) =
             self.workspace

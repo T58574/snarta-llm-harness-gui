@@ -6,12 +6,15 @@ use super::topbar::TopBar;
 use crate::gui::state::{ActiveModal, AppState, ServerStatus, TelemetrySnapshot};
 use crate::gui::theme::{COLOR_BG_CANVAS, COLOR_BG_SIDEBAR, COLOR_TEXT_PRIMARY, TOPBAR_HEIGHT};
 use gpui::*;
+use gpui_component::input::TextareaState;
 use gpui_component::{h_flex, v_flex};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub struct MainWindow {
     pub state: Entity<AppState>,
     pub input_dock: InputDock,
+    pub edit_textarea: Entity<TextareaState>,
     pub prepare_modal: PrepareModal,
     pub runtime_modal: RuntimeModal,
     pub settings_modal: SettingsModal,
@@ -25,6 +28,11 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input_dock = InputDock::new(window, cx);
+        let edit_textarea = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 10)
+                .placeholder("Редактировать сообщение...")
+        });
         let cfg = state.read(cx).cfg.clone();
         let prepare_modal = PrepareModal::new(&cfg);
         let runtime_modal = RuntimeModal::new(&state.read(cx).paths);
@@ -125,6 +133,27 @@ impl MainWindow {
             }
         });
 
+        // Background channel & worker for contextual LLM chat title generation
+        let (title_req_tx, title_req_rx) =
+            std::sync::mpsc::channel::<(String, u16, Option<String>, PathBuf, String, String)>();
+        let (title_res_tx, title_res_rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+        std::thread::spawn(move || {
+            while let Ok((host, port, api_key, path, user_msg, assistant_msg)) =
+                title_req_rx.recv()
+            {
+                if let Ok(title) = crate::chat::client::generate_session_title(
+                    &host,
+                    port,
+                    api_key.as_deref(),
+                    &user_msg,
+                    &assistant_msg,
+                ) && title_res_tx.send((path, title)).is_err()
+                {
+                    break;
+                }
+            }
+        });
+
         // Spawn background poller for stream events, token count and VRAM metrics
         let state_clone = state.clone();
         cx.spawn(async move |this, cx| {
@@ -132,6 +161,7 @@ impl MainWindow {
             let mut last_config_poll = std::time::Instant::now();
             let mut last_tokenize_poll = std::time::Instant::now();
             let mut last_tokenized_text = String::new();
+            let mut last_chat_scroll_y = px(0.0);
             let mut was_server_running = false;
             let mut fast_poll = false;
             loop {
@@ -260,11 +290,19 @@ impl MainWindow {
                         }
                     }
 
-                    let is_near_bottom = {
-                        let offset = this_view.chat_scroll_handle.offset();
-                        let max_offset = this_view.chat_scroll_handle.max_offset();
-                        (max_offset.y + offset.y) <= px(80.0)
-                    };
+                    while let Ok((session_path, new_title)) = title_res_rx.try_recv() {
+                        state_clone.update(cx, |s, _| {
+                            s.apply_generated_title(&session_path, &new_title);
+                        });
+                        updated = true;
+                    }
+
+                    let offset_y = this_view.chat_scroll_handle.offset().y;
+                    let max_offset_y = this_view.chat_scroll_handle.max_offset().y;
+                    let is_near_bottom = (max_offset_y + offset_y) <= px(36.0);
+                    let user_scrolled_up = offset_y > last_chat_scroll_y + px(2.0);
+                    let user_scrolled_down = offset_y < last_chat_scroll_y - px(2.0);
+                    last_chat_scroll_y = offset_y;
 
                     if this_view.personas_modal.poll_file_picker() {
                         updated = true;
@@ -275,7 +313,12 @@ impl MainWindow {
                             updated = true;
                         }
 
-                        if !state.is_generating && !state.needs_scroll_to_bottom {
+                        if user_scrolled_up {
+                            state.stick_to_bottom = false;
+                            state.needs_scroll_to_bottom = false;
+                        } else if user_scrolled_down && is_near_bottom {
+                            state.stick_to_bottom = true;
+                        } else if !state.is_generating && !state.needs_scroll_to_bottom {
                             state.stick_to_bottom = is_near_bottom;
                         }
 
@@ -287,6 +330,25 @@ impl MainWindow {
 
                         if state.poll_agent_events(is_near_bottom) {
                             updated = true;
+                        }
+
+                        if let Some((path, user_msg, assistant_msg)) =
+                            state.pending_title_request.take()
+                            && let ServerStatus::Running {
+                                ref host,
+                                port,
+                                ref api_key,
+                                ..
+                            } = state.server_status
+                        {
+                            let _ = title_req_tx.send((
+                                host.clone(),
+                                port,
+                                (!api_key.is_empty()).then(|| api_key.clone()),
+                                path,
+                                user_msg,
+                                assistant_msg,
+                            ));
                         }
                     });
 
@@ -310,6 +372,7 @@ impl MainWindow {
         Self {
             state,
             input_dock,
+            edit_textarea,
             prepare_modal,
             runtime_modal,
             settings_modal,
@@ -336,18 +399,30 @@ impl Render for MainWindow {
                 .or_else(|| st.persona.avatar_image.clone())
         };
 
+        let restored_input = self
+            .state
+            .update(cx, |s, _| s.pending_input_restore.take());
+        if let Some(text) = restored_input {
+            self.input_dock.textarea.update(cx, |t, cx| {
+                t.set_value(text, window, cx);
+            });
+        }
+
         let should_scroll = self.state.update(cx, |s, _| {
             if s.needs_scroll_to_bottom {
                 s.needs_scroll_to_bottom = false;
-                true
+                s.stick_to_bottom
             } else {
                 false
             }
         });
         if should_scroll {
             let sh = self.chat_scroll_handle.clone();
-            window.on_next_frame(move |_, _| {
-                sh.scroll_to_bottom();
+            let st = self.state.clone();
+            window.on_next_frame(move |_, cx| {
+                if st.read(cx).stick_to_bottom {
+                    sh.scroll_to_bottom();
+                }
             });
         }
 
@@ -419,6 +494,12 @@ impl Render for MainWindow {
                             s.settings_open = false;
                             cx.notify();
                         });
+                    } else if state_for_keys.read(cx).editing_turn.is_some() {
+                        cx.stop_propagation();
+                        state_for_keys.update(cx, |s, cx| {
+                            s.cancel_editing_turn();
+                            cx.notify();
+                        });
                     }
                 }
             })
@@ -452,6 +533,7 @@ impl Render for MainWindow {
                             .child(ChatView::render(
                                 &self.state,
                                 &self.chat_scroll_handle,
+                                &self.edit_textarea,
                                 window,
                                 cx,
                             ))

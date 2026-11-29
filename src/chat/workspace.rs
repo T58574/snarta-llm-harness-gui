@@ -125,18 +125,27 @@ impl Workspace {
             crate::chat::session::list_sessions(&paths.sessions_dir()).unwrap_or_default();
     }
 
-    /// Creates a new chat session and activates it.
+    /// Creates a new chat session, persists its initial metadata so it immediately
+    /// appears in the session list, and activates it. If the current active session
+    /// is already empty, it is reused (and persisted if needed) to avoid creating
+    /// duplicate empty sessions.
     pub fn create_new_session(
         &mut self,
         paths: &AppPaths,
         cfg: &Config,
         active_server_ctx: Option<u32>,
     ) -> io::Result<()> {
-        let new_sess = Session::create_new(
+        if self.session.turns.is_empty() && self.session.path.exists() {
+            self.reload_sessions(paths);
+            self.recalculate_used_ctx(paths, cfg, active_server_ctx);
+            return Ok(());
+        }
+        let mut new_sess = Session::create_new(
             &paths.sessions_dir(),
             &self.persona.name,
             cfg.active_model.as_deref(),
         )?;
+        new_sess.ensure_persisted()?;
         self.session = new_sess;
         self.reload_sessions(paths);
         self.recalculate_used_ctx(paths, cfg, active_server_ctx);
@@ -382,7 +391,15 @@ mod tests {
         assert_eq!(ws.sessions_list.len(), 1);
 
         ws.create_new_session(&paths, &cfg, None).unwrap();
-        assert_eq!(ws.sessions_list.len(), 1);
+        assert_eq!(ws.sessions_list.len(), 2);
+        assert_eq!(ws.session.title, "Новый чат");
+        assert!(ws.session.path.exists());
+
+        // Calling create_new_session again while already on an empty session reuses it
+        let prev_path = ws.session.path.clone();
+        ws.create_new_session(&paths, &cfg, None).unwrap();
+        assert_eq!(ws.session.path, prev_path);
+        assert_eq!(ws.sessions_list.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

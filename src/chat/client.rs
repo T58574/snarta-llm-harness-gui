@@ -280,6 +280,131 @@ pub fn count_tokens_exact(
     }
 }
 
+/// Generates a short, contextual chat title (2–5 words) via the local `llama-server`
+/// based on the opening user/assistant exchange.
+pub fn generate_session_title(
+    host: &str,
+    port: u16,
+    api_key: Option<&str>,
+    user_msg: &str,
+    assistant_msg: &str,
+) -> io::Result<String> {
+    if !crate::config::is_loopback_host(host) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing to connect to non-loopback host '{host}'"),
+        ));
+    }
+    let url = format!(
+        "http://{}:{port}/v1/chat/completions",
+        crate::server::launch::format_host_for_url(host)
+    );
+
+    let user_snippet = truncate_chars(user_msg.trim(), 400);
+    let assistant_snippet = truncate_chars(assistant_msg.trim(), 400);
+    let prompt = format!(
+        "User: {user_snippet}\nAssistant: {assistant_snippet}\n\nGenerate a very short chat title (2 to 5 words) in the same language as the User message. Reply with ONLY the title, no quotes, no markdown, no trailing punctuation."
+    );
+
+    let body = json!({
+        "messages": [
+            {
+                "role": "system",
+                "content": "You generate concise 2-5 word chat titles in the user's language. Output only the plain title text with no quotes, no prefixes, and no punctuation at the end."
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        "stream": false,
+        "temperature": 0.3,
+        "max_tokens": 32,
+        "chat_template_kwargs": { "enable_thinking": false }
+    });
+
+    let agent = crate::server::launch::local_http_agent(Duration::from_secs(20));
+    let mut req = agent.post(&url);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", &format!("Bearer {key}"));
+    }
+    let mut resp = req
+        .send_json(&body)
+        .map_err(|e| io::Error::other(format!("title request failed: {e}")))?;
+    let val: Value = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let raw = val
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+
+    sanitize_generated_title(raw)
+        .ok_or_else(|| io::Error::other("model returned empty session title"))
+}
+
+pub fn sanitize_generated_title(raw: &str) -> Option<String> {
+    let mut content = raw.to_string();
+    let mut discarded_reasoning = String::new();
+    extract_fallback_reasoning(&mut content, &mut discarded_reasoning);
+    content = strip_raw_thought_markers(&content);
+
+    let first_line = content
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+
+    let mut cleaned = first_line
+        .trim_start_matches(['#', '-', '*', '>', ' '])
+        .trim();
+
+    for prefix in [
+        "Title:",
+        "title:",
+        "Название:",
+        "название:",
+        "Заголовок:",
+        "заголовок:",
+        "Тема:",
+        "тема:",
+    ] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.trim();
+            break;
+        }
+    }
+
+    let cleaned = cleaned
+        .trim_end_matches(['.', ':', ';', '!', '?'])
+        .trim_matches(['"', '\'', '«', '»', '`', '*'])
+        .trim_end_matches(['.', ':', ';', '!', '?'])
+        .trim();
+
+    let chars: Vec<char> = cleaned.chars().collect();
+    if chars.len() < 2 {
+        return None;
+    }
+    if chars.len() > 48 {
+        Some(format!("{}...", chars[..45].iter().collect::<String>().trim_end()))
+    } else {
+        Some(cleaned.to_string())
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars {
+        s.to_string()
+    } else {
+        format!("{}...", chars[..max_chars].iter().collect::<String>())
+    }
+}
+
 #[derive(Deserialize)]
 struct SseChunk {
     #[serde(default)]
@@ -444,5 +569,29 @@ mod tests {
         );
         let ev = stream.rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(ev, StreamEvent::Error(msg) if msg.contains("non-loopback")));
+    }
+
+    #[test]
+    fn sanitizes_generated_session_titles() {
+        assert_eq!(
+            sanitize_generated_title("«Настройка Rust проекта».").as_deref(),
+            Some("Настройка Rust проекта")
+        );
+        assert_eq!(
+            sanitize_generated_title("<think>hmm</think>\nНазвание: \"Отладка скролла\"!")
+                .as_deref(),
+            Some("Отладка скролла")
+        );
+        assert_eq!(
+            sanitize_generated_title("<|channel>thought\nplan\n<channel|>\n# Fix GPU VRAM")
+                .as_deref(),
+            Some("Fix GPU VRAM")
+        );
+        assert_eq!(sanitize_generated_title("   "), None);
+        assert_eq!(sanitize_generated_title("a"), None);
+        let long = "Very long generated session title that exceeds the forty eight character limit by quite a bit";
+        let sanitized = sanitize_generated_title(long).unwrap();
+        assert!(sanitized.ends_with("..."));
+        assert!(sanitized.chars().count() <= 48);
     }
 }

@@ -70,6 +70,14 @@ pub mod icons {
         Icon::new(Lucide::Copy)
     }
 
+    pub fn edit() -> Icon {
+        Icon::new(Lucide::Pencil)
+    }
+
+    pub fn rollback() -> Icon {
+        Icon::new(Lucide::Undo2)
+    }
+
     pub fn send() -> Icon {
         Icon::new(Lucide::SendHorizontal)
     }

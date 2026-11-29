@@ -16,6 +16,7 @@ use crate::persona::Persona;
 use gpui::InteractiveElement as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::{Sizable, Size, h_flex, v_flex};
 use gpui_kit::base::text::{TextView, TextViewMotion, TextViewStyle};
 use std::path::PathBuf;
@@ -27,6 +28,7 @@ impl ChatView {
     pub fn render(
         state_entity: &Entity<AppState>,
         scroll_handle: &ScrollHandle,
+        edit_textarea: &Entity<TextareaState>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -40,10 +42,32 @@ impl ChatView {
         let active_ctx = state.vram.active_ctx;
         let persona = state.persona.clone();
         let expanded_menus = state.expanded_turn_menus.clone();
+        let editing_turn = state.editing_turn;
 
         v_flex()
             .id("chat-scroll")
             .track_scroll(scroll_handle)
+            .on_scroll({
+                let state_entity = state_entity.clone();
+                let scroll_handle = scroll_handle.clone();
+                move |event, _window, cx| {
+                    let delta_y = event.delta.pixel_delta(px(20.0)).y;
+                    if delta_y > px(0.0) {
+                        state_entity.update(cx, |s, _| {
+                            s.stick_to_bottom = false;
+                            s.needs_scroll_to_bottom = false;
+                        });
+                    } else if delta_y < px(0.0) {
+                        let offset = scroll_handle.offset();
+                        let max_offset = scroll_handle.max_offset();
+                        if (max_offset.y + offset.y) <= px(40.0) {
+                            state_entity.update(cx, |s, _| {
+                                s.stick_to_bottom = true;
+                            });
+                        }
+                    }
+                }
+            })
             .flex_1()
             .h_full()
             .overflow_y_scroll()
@@ -53,15 +77,20 @@ impl ChatView {
             .children(turns.into_iter().enumerate().map(|(idx, turn)| {
                 let is_last = idx + 1 == turns_len && !is_generating;
                 let menu_open = expanded_menus.contains(&idx);
+                let is_editing = editing_turn == Some(idx);
                 Self::render_turn(
                     idx,
+                    turns_len,
                     &turn,
                     is_last,
+                    is_generating,
                     menu_open,
+                    is_editing,
                     used_ctx,
                     active_ctx,
                     &persona,
                     state_entity,
+                    edit_textarea,
                     window,
                     cx,
                 )
@@ -92,13 +121,17 @@ impl ChatView {
     #[allow(clippy::too_many_arguments)]
     fn render_turn(
         idx: usize,
+        turns_len: usize,
         turn: &ChatTurn,
         is_last: bool,
+        is_generating: bool,
         menu_open: bool,
+        is_editing: bool,
         used_ctx: u32,
         active_ctx: u32,
         persona: &Persona,
         state_entity: &Entity<AppState>,
+        edit_textarea: &Entity<TextareaState>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -118,12 +151,17 @@ impl ChatView {
                 .child(
                     v_flex()
                         .max_w(rems(42.0))
+                        .min_w(if is_editing { rems(28.0) } else { rems(0.0) })
                         .px_4()
                         .py_3()
                         .rounded_2xl()
                         .bg(COLOR_GLASS_SURFACE_USER)
                         .border_1()
-                        .border_color(COLOR_BORDER_GLASS)
+                        .border_color(if is_editing {
+                            COLOR_ACCENT_ORANGE.opacity(0.75)
+                        } else {
+                            COLOR_BORDER_GLASS
+                        })
                         .text_color(COLOR_TEXT_PRIMARY)
                         .gap_2()
                         .children(images.into_iter().map(|img_path| {
@@ -152,49 +190,148 @@ impl ChatView {
                                         .child(fname),
                                 )
                         }))
-                        .children((!content.trim().is_empty()).then(|| {
-                            TextView::markdown(format!("user-turn-{}", idx), content.clone())
-                                .selectable(true)
-                                .style(user_markdown_style())
+                        .child(if is_editing {
+                            v_flex()
                                 .w_full()
-                        }))
-                        .child(
-                            h_flex()
-                                .justify_end()
-                                .items_center()
                                 .gap_2()
-                                .children(menu_open.then(|| {
-                                    Button::new(format!("copy-user-{}", idx))
-                                        .ghost()
-                                        .with_size(Size::XSmall)
-                                        .icon(icons::copy())
-                                        .label("Копировать")
-                                        .on_click({
-                                            let copy_text = content.clone();
-                                            move |_, _window, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    copy_text.clone(),
-                                                ));
-                                            }
-                                        })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .rounded_lg()
+                                        .bg(COLOR_BG_CANVAS.opacity(0.65))
+                                        .border_1()
+                                        .border_color(COLOR_BORDER)
+                                        .p_1()
+                                        .child(Textarea::new(edit_textarea).bordered(false)),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_end()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new(format!("cancel-edit-user-{}", idx))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .label("Отмена")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    move |_, _, cx| {
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.cancel_editing_turn();
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(format!("save-edit-user-{}", idx))
+                                                .primary()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::send())
+                                                .label("Отправить")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    let edit_textarea = edit_textarea.clone();
+                                                    move |_, _, cx| {
+                                                        let new_text = edit_textarea
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string();
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.commit_edited_turn(idx, new_text);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        ),
+                                )
+                                .into_any_element()
+                        } else {
+                            v_flex()
+                                .w_full()
+                                .gap_1p5()
+                                .children((!content.trim().is_empty()).then(|| {
+                                    TextView::markdown(
+                                        format!("user-turn-{}", idx),
+                                        content.clone(),
+                                    )
+                                    .selectable(true)
+                                    .style(user_markdown_style())
+                                    .w_full()
                                 }))
                                 .child(
-                                    Button::new(format!("menu-user-{}", idx))
-                                        .ghost()
-                                        .with_size(Size::XSmall)
-                                        .label("•••")
-                                        .tooltip("Действия")
-                                        .on_click({
-                                            let state_entity = state_entity.clone();
-                                            move |_, _, cx| {
-                                                state_entity.update(cx, |s, cx| {
-                                                    s.toggle_turn_menu(idx);
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }),
-                                ),
-                        ),
+                                    h_flex()
+                                        .justify_end()
+                                        .items_center()
+                                        .gap_1()
+                                        .children((!is_generating).then(|| {
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new(format!("edit-user-{}", idx))
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(icons::edit())
+                                                        .tooltip("Редактировать и переотправить")
+                                                        .on_click({
+                                                            let state_entity = state_entity.clone();
+                                                            let edit_textarea =
+                                                                edit_textarea.clone();
+                                                            let initial = content.clone();
+                                                            move |_, window, cx| {
+                                                                edit_textarea.update(cx, |t, cx| {
+                                                                    t.set_value(
+                                                                        initial.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                });
+                                                                state_entity.update(cx, |s, cx| {
+                                                                    s.start_editing_turn(idx);
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new(format!("rollback-user-{}", idx))
+                                                        .ghost()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(icons::rollback())
+                                                        .tooltip("Откатить к этому сообщению")
+                                                        .on_click({
+                                                            let state_entity = state_entity.clone();
+                                                            move |_, _, cx| {
+                                                                state_entity.update(cx, |s, cx| {
+                                                                    s.rollback_to_turn(idx);
+                                                                    cx.notify();
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                        }))
+                                        .child(
+                                            Button::new(format!("copy-user-{}", idx))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::copy())
+                                                .tooltip("Копировать")
+                                                .on_click({
+                                                    let copy_text = content.clone();
+                                                    move |_, _window, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                copy_text.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                }),
+                                        ),
+                                )
+                                .into_any_element()
+                        }),
                 )
                 .into_any_element()
         } else {
@@ -274,20 +411,88 @@ impl ChatView {
                                 ),
                         )
                         .child(
-                            Button::new(format!("menu-turn-{}", idx))
-                                .ghost()
-                                .with_size(Size::XSmall)
-                                .label("•••")
-                                .tooltip("Технические данные и копирование")
-                                .on_click({
-                                    let state_entity = state_entity.clone();
-                                    move |_, _, cx| {
-                                        state_entity.update(cx, |s, cx| {
-                                            s.toggle_turn_menu(idx);
-                                            cx.notify();
-                                        });
-                                    }
-                                }),
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .children((!is_generating && !is_editing).then(|| {
+                                    let has_later_turns = idx + 1 < turns_len;
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(format!("regen-turn-{}", idx))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::refresh())
+                                                .tooltip("Перегенерировать ответ")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    move |_, _, cx| {
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.regenerate_from_assistant_turn(idx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(format!("edit-turn-{}", idx))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::edit())
+                                                .tooltip("Редактировать ответ")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    let edit_textarea = edit_textarea.clone();
+                                                    let initial = content.clone();
+                                                    move |_, window, cx| {
+                                                        edit_textarea.update(cx, |t, cx| {
+                                                            t.set_value(
+                                                                initial.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.start_editing_turn(idx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .children(has_later_turns.then(|| {
+                                            Button::new(format!("rollback-turn-{}", idx))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::rollback())
+                                                .tooltip("Откатить диалог до этого ответа")
+                                                .on_click({
+                                                    let state_entity = state_entity.clone();
+                                                    move |_, _, cx| {
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.rollback_to_turn(idx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                        }))
+                                }))
+                                .child(
+                                    Button::new(format!("menu-turn-{}", idx))
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .label("•••")
+                                        .tooltip("Технические данные и копирование")
+                                        .on_click({
+                                            let state_entity = state_entity.clone();
+                                            move |_, _, cx| {
+                                                state_entity.update(cx, |s, cx| {
+                                                    s.toggle_turn_menu(idx);
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                ),
                         ),
                 )
                 .child(
@@ -298,18 +503,87 @@ impl ChatView {
                         .rounded_2xl()
                         .bg(COLOR_GLASS_SURFACE)
                         .border_1()
-                        .border_color(COLOR_BORDER_GLASS)
+                        .border_color(if is_editing {
+                            COLOR_ACCENT_ORANGE.opacity(0.75)
+                        } else {
+                            COLOR_BORDER_GLASS
+                        })
                         .gap_3()
-                        .children(steps.into_iter().enumerate().map(|(step_idx, step)| {
-                            Self::render_step(
-                                &format!("turn-{idx}-step-{step_idx}"),
-                                &step,
-                                false,
-                                state_entity,
-                                window,
-                                cx,
-                            )
-                        }))
+                        .children(if is_editing {
+                            vec![
+                                v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .rounded_lg()
+                                            .bg(COLOR_BG_CANVAS.opacity(0.65))
+                                            .border_1()
+                                            .border_color(COLOR_BORDER)
+                                            .p_1()
+                                            .child(Textarea::new(edit_textarea).bordered(false)),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .justify_end()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                Button::new(format!("cancel-edit-asst-{}", idx))
+                                                    .ghost()
+                                                    .with_size(Size::XSmall)
+                                                    .label("Отмена")
+                                                    .on_click({
+                                                        let state_entity = state_entity.clone();
+                                                        move |_, _, cx| {
+                                                            state_entity.update(cx, |s, cx| {
+                                                                s.cancel_editing_turn();
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new(format!("save-edit-asst-{}", idx))
+                                                    .primary()
+                                                    .with_size(Size::XSmall)
+                                                    .icon(icons::check())
+                                                    .label("Сохранить")
+                                                    .on_click({
+                                                        let state_entity = state_entity.clone();
+                                                        let edit_textarea = edit_textarea.clone();
+                                                        move |_, _, cx| {
+                                                            let new_text = edit_textarea
+                                                                .read(cx)
+                                                                .value()
+                                                                .to_string();
+                                                            state_entity.update(cx, |s, cx| {
+                                                                s.commit_edited_turn(idx, new_text);
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }),
+                                            ),
+                                    )
+                                    .into_any_element(),
+                            ]
+                        } else {
+                            steps
+                                .into_iter()
+                                .enumerate()
+                                .map(|(step_idx, step)| {
+                                    Self::render_step(
+                                        &format!("turn-{idx}-step-{step_idx}"),
+                                        &step,
+                                        false,
+                                        state_entity,
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .collect()
+                        })
                         .children(menu_open.then(|| {
                             h_flex()
                                 .items_center()
@@ -355,7 +629,7 @@ impl ChatView {
     ) -> AnyElement {
         let reasoning_key = format!("r-{step_key}");
         let is_collapsed = state_entity.read(cx).is_reasoning_collapsed(&reasoning_key);
-        let stream_reasoning_enabled = state_entity.read(cx).cfg.ui.stream_reasoning;
+        let show_reasoning = state_entity.read(cx).cfg.ui.stream_reasoning;
 
         v_flex()
             .w_full()
@@ -363,7 +637,7 @@ impl ChatView {
             .children(
                 step.reasoning
                     .as_ref()
-                    .filter(|r| !r.trim().is_empty() && (!is_streaming || stream_reasoning_enabled))
+                    .filter(|r| show_reasoning && !r.trim().is_empty())
                     .map(|r| {
                         let normalized_r = normalize_reasoning_markdown(r);
                         let toggle_key = reasoning_key.clone();
@@ -465,11 +739,16 @@ impl ChatView {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
+        let show_reasoning = state_entity.read(cx).cfg.ui.stream_reasoning;
+        let has_hidden_reasoning = !show_reasoning
+            && steps
+                .iter()
+                .any(|s| s.reasoning.as_ref().is_some_and(|r| !r.trim().is_empty()));
         let non_empty_steps: Vec<(usize, &TurnStep)> = steps
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                s.reasoning.as_ref().is_some_and(|r| !r.trim().is_empty())
+                (show_reasoning && s.reasoning.as_ref().is_some_and(|r| !r.trim().is_empty()))
                     || !s.content.trim().is_empty()
                     || !s.tool_calls.is_empty()
             })
@@ -493,7 +772,11 @@ impl ChatView {
                             div()
                                 .text_size(rems(0.85))
                                 .text_color(COLOR_TEXT_MUTED)
-                                .child("Печатает..."),
+                                .child(if has_hidden_reasoning {
+                                    "Думает..."
+                                } else {
+                                    "Печатает..."
+                                }),
                         )
                         .child(render_breathing_cursor("streaming-cursor-pre"))
                         .into_any_element(),

@@ -84,8 +84,8 @@ impl SettingsModal {
             ))
             .child(Self::render_bool_row(
                 "toggle-reasoning",
-                "Потоковый вывод рассуждений",
-                "Отображать цепочку размышлений в реальном времени",
+                "Показывать рассуждения",
+                "Отображать блок размышлений модели во время и после ответа",
                 stream_reasoning,
                 {
                     let shared = self.shared.clone();

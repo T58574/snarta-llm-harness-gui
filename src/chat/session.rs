@@ -145,7 +145,7 @@ impl Session {
         Ok(Self {
             id: id.clone(),
             path,
-            title: format!("Сессия {id}"),
+            title: "Новый чат".to_string(),
             persona: persona.to_string(),
             model: model.map(str::to_string),
             updated_ts: ts,
@@ -153,6 +153,171 @@ impl Session {
             last_compact: None,
             mem_notices: Vec::new(),
         })
+    }
+
+    pub fn is_default_title(title: &str) -> bool {
+        let t = title.trim();
+        t.is_empty()
+            || t == "Новый чат"
+            || t == "Новая сессия"
+            || t == "Сессия"
+            || t.starts_with("Сессия ")
+    }
+
+    pub fn ensure_persisted(&mut self) -> io::Result<()> {
+        if !self.path.exists() {
+            self.updated_ts = now_secs();
+            self.append_meta()?;
+        }
+        Ok(())
+    }
+
+    pub fn set_title(&mut self, title: &str) -> io::Result<()> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        self.title = trimmed.to_string();
+        self.updated_ts = now_secs();
+        if self.path.exists() {
+            self.append_meta()?;
+        }
+        Ok(())
+    }
+
+    pub fn update_title_on_disk(path: &Path, title: &str) -> io::Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let mut s = Self::load(path)?;
+        s.set_title(title)
+    }
+
+    pub fn truncate_to(&mut self, len: usize) -> io::Result<()> {
+        let clamped = len.min(self.turns.len());
+        self.turns.truncate(clamped);
+        if let Some((covered, _)) = self.last_compact
+            && covered > self.turns.len()
+        {
+            self.last_compact = None;
+        }
+        self.mem_notices.retain(|(idx, _)| *idx <= self.turns.len());
+        self.updated_ts = now_secs();
+        if self.path.exists() {
+            self.rewrite()?;
+        }
+        Ok(())
+    }
+
+    pub fn edit_turn_content(&mut self, idx: usize, new_content: String) -> io::Result<()> {
+        let Some(turn) = self.turns.get_mut(idx) else {
+            return Ok(());
+        };
+        turn.content = new_content.clone();
+        if turn.role != "user" {
+            if turn.steps.is_empty() {
+                // effective_steps() will synthesize from turn.content
+            } else if turn.steps.len() == 1 {
+                turn.steps[0].content = new_content;
+            } else {
+                // Replace steps with a single clean step preserving reasoning and tool_traces
+                turn.steps = vec![TurnStep {
+                    reasoning: turn.reasoning.clone(),
+                    content: new_content,
+                    tool_calls: turn.tool_traces.clone(),
+                }];
+            }
+        }
+        self.updated_ts = now_secs();
+        if self.path.exists() {
+            self.rewrite()?;
+        }
+        Ok(())
+    }
+
+    pub fn rewrite(&self) -> io::Result<()> {
+        if let Some(p) = self.path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let mut buf = String::new();
+        let meta = SessionEvent::Meta {
+            title: self.title.clone(),
+            persona: self.persona.clone(),
+            model: self.model.clone(),
+            updated_ts: self.updated_ts,
+        };
+        buf.push_str(
+            &serde_json::to_string(&meta).map_err(|e| io::Error::other(e.to_string()))?,
+        );
+        buf.push('\n');
+
+        let ts = self.updated_ts;
+        for (i, turn) in self.turns.iter().enumerate() {
+            for (notice_idx, fact) in &self.mem_notices {
+                if *notice_idx == i {
+                    let ev = SessionEvent::MemNotice {
+                        fact: fact.clone(),
+                        ts,
+                    };
+                    buf.push_str(
+                        &serde_json::to_string(&ev)
+                            .map_err(|e| io::Error::other(e.to_string()))?,
+                    );
+                    buf.push('\n');
+                }
+            }
+            let ev = SessionEvent::Message {
+                role: turn.role.clone(),
+                content: turn.content.clone(),
+                reasoning: turn.reasoning.clone(),
+                gen_tps: turn.gen_tps,
+                duration_secs: turn.duration_secs,
+                tokens: turn.tokens,
+                image: turn.image.clone(),
+                images: turn.images.clone(),
+                tool_traces: turn.tool_traces.clone(),
+                steps: turn.steps.clone(),
+                ts,
+            };
+            buf.push_str(
+                &serde_json::to_string(&ev).map_err(|e| io::Error::other(e.to_string()))?,
+            );
+            buf.push('\n');
+        }
+
+        for (notice_idx, fact) in &self.mem_notices {
+            if *notice_idx >= self.turns.len() {
+                let ev = SessionEvent::MemNotice {
+                    fact: fact.clone(),
+                    ts,
+                };
+                buf.push_str(
+                    &serde_json::to_string(&ev).map_err(|e| io::Error::other(e.to_string()))?,
+                );
+                buf.push('\n');
+            }
+        }
+
+        if let Some((covered_messages, ref summary)) = self.last_compact {
+            let ev = SessionEvent::Compact {
+                covered_messages,
+                summary: summary.clone(),
+                ts,
+            };
+            buf.push_str(
+                &serde_json::to_string(&ev).map_err(|e| io::Error::other(e.to_string()))?,
+            );
+            buf.push('\n');
+        }
+
+        let tmp_path = self.path.with_extension("jsonl.tmp");
+        fs::write(&tmp_path, buf.as_bytes())?;
+        // On Windows fs::rename fails if destination exists; fall back to direct write.
+        if fs::rename(&tmp_path, &self.path).is_err() {
+            fs::write(&self.path, buf.as_bytes())?;
+            let _ = fs::remove_file(&tmp_path);
+        }
+        Ok(())
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -204,7 +369,7 @@ impl Session {
                     ts,
                 } => {
                     s.updated_ts = s.updated_ts.max(ts);
-                    if s.turns.is_empty() && role == "user" && s.title.starts_with("Сессия ")
+                    if s.turns.is_empty() && role == "user" && Self::is_default_title(&s.title)
                     {
                         s.title = auto_title(&content);
                     }
@@ -265,7 +430,7 @@ impl Session {
     pub fn append_turn_with_tools(&mut self, turn: ChatTurn) -> io::Result<()> {
         let ts = now_secs();
         let is_first = self.turns.is_empty();
-        let auto_ren = is_first && turn.role == "user" && self.title.starts_with("Сессия ");
+        let auto_ren = is_first && turn.role == "user" && Self::is_default_title(&self.title);
         if auto_ren {
             self.title = auto_title(&turn.content);
         }
@@ -386,4 +551,54 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("snarta_session_test_{tag}_{nanos}"));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn session_truncate_edit_and_title_persist() {
+        let dir = make_temp_dir("rewrite");
+        let mut s = Session::create_new(&dir, "default", Some("m.gguf")).unwrap();
+        assert!(Session::is_default_title(&s.title));
+        s.ensure_persisted().unwrap();
+        assert!(s.path.exists());
+
+        s.append_turn("user", "First question", None, None, None, None)
+            .unwrap();
+        s.append_turn("assistant", "First answer", None, None, None, None)
+            .unwrap();
+        s.append_turn("user", "Second question", None, None, None, None)
+            .unwrap();
+        s.append_turn("assistant", "Second answer", None, None, None, None)
+            .unwrap();
+
+        s.set_title("Custom Chat Title").unwrap();
+        s.edit_turn_content(1, "Edited first answer".to_string())
+            .unwrap();
+        s.truncate_to(2).unwrap();
+
+        let reloaded = Session::load(&s.path).unwrap();
+        assert_eq!(reloaded.title, "Custom Chat Title");
+        assert_eq!(reloaded.turns.len(), 2);
+        assert_eq!(reloaded.turns[0].content, "First question");
+        assert_eq!(reloaded.turns[1].content, "Edited first answer");
+
+        Session::update_title_on_disk(&s.path, "Updated On Disk").unwrap();
+        let reloaded2 = Session::load(&s.path).unwrap();
+        assert_eq!(reloaded2.title, "Updated On Disk");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
