@@ -36,6 +36,7 @@ impl ManagedServer {
     pub fn spawn(
         server_exe: &Path,
         args: &[String],
+        api_key: &str,
         log_path: &Path,
         log_max_bytes: u64,
     ) -> io::Result<Self> {
@@ -52,6 +53,7 @@ impl ManagedServer {
         let mut cmd = Command::new(server_exe);
         cmd.current_dir(work_dir)
             .args(args)
+            .env("LLAMA_API_KEY", api_key)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -157,8 +159,7 @@ fn spawn_log_reader(
 
 pub fn is_suppressed_server_warning(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
-    lower.contains("security: no api key is set and cors allows all origins")
-        || lower.contains("gemma4assistant requires ctx_other to be set")
+    lower.contains("gemma4assistant requires ctx_other to be set")
         || lower.contains("failed to measure the memory of the extra model")
         || lower.contains("override 'tokenizer.ggml.add_bos_token'")
         || lower.contains("control-looking token:")
@@ -229,23 +230,73 @@ fn extract_mib_after_equals(line: &str) -> Option<f64> {
     tail.split_whitespace().next()?.parse::<f64>().ok()
 }
 
-fn http_agent(timeout_secs: u64) -> ureq::Agent {
-    let b = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(timeout_secs)));
-    b.build().into()
+pub fn generate_ephemeral_api_key() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    fill_os_random(&mut bytes)?;
+    let mut hex = String::with_capacity(7 + bytes.len() * 2);
+    hex.push_str("snarta_");
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    Ok(hex)
 }
 
-pub fn is_server_healthy(host: &str, port: u16) -> bool {
-    let url = format!("http://{host}:{port}/health");
-    http_agent(2)
-        .get(&url)
-        .call()
-        .is_ok_and(|r| r.status().as_u16() == 200)
+#[cfg(unix)]
+fn fill_os_random(buf: &mut [u8]) -> io::Result<()> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open("/dev/urandom")?;
+    f.read_exact(buf)
+}
+
+#[cfg(windows)]
+fn fill_os_random(buf: &mut [u8]) -> io::Result<()> {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn SystemFunction036(random_buffer: *mut u8, random_buffer_length: u32) -> u8;
+    }
+    let ok = unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) };
+    if ok == 0 {
+        return Err(io::Error::other("Windows CSPRNG (RtlGenRandom) failed"));
+    }
+    Ok(())
+}
+
+pub fn format_host_for_url(host: &str) -> String {
+    let h = host.trim();
+    if h.contains(':') && !h.starts_with('[') && !h.ends_with(']') {
+        format!("[{h}]")
+    } else {
+        h.to_string()
+    }
+}
+
+pub fn local_http_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .proxy(None)
+        .build()
+        .into()
+}
+
+pub fn is_server_healthy(host: &str, port: u16, api_key: Option<&str>) -> bool {
+    if !crate::config::is_loopback_host(host) {
+        return false;
+    }
+    let url = format!("http://{}:{port}/health", format_host_for_url(host));
+    let agent = local_http_agent(Duration::from_secs(2));
+    let mut req = agent.get(&url);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", &format!("Bearer {key}"));
+    }
+    req.call().is_ok_and(|r| r.status().as_u16() == 200)
 }
 
 pub fn wait_until_healthy_cancellable(
     srv: &mut ManagedServer,
     host: &str,
     port: u16,
+    api_key: &str,
     timeout_secs: u64,
     should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<()> {
@@ -260,7 +311,7 @@ pub fn wait_until_healthy_cancellable(
         if let Some(s) = srv.try_wait()? {
             return Err(io::Error::other(format!("llama-server exited with {s}")));
         }
-        if is_server_healthy(host, port) {
+        if is_server_healthy(host, port, Some(api_key)) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(HEALTH_POLL_INTERVAL_MS));
@@ -314,5 +365,49 @@ mod tests {
         assert_eq!(t.offloaded_layers, Some((65, 65)));
         assert_eq!(t.kv_buffer_mib, Some(512.0));
         assert_eq!(t.n_ctx_slot, Some(32768));
+    }
+
+    #[test]
+    fn generates_unique_high_entropy_api_keys() {
+        let k1 = generate_ephemeral_api_key().unwrap();
+        let k2 = generate_ephemeral_api_key().unwrap();
+        assert_ne!(k1, k2);
+        assert!(k1.starts_with("snarta_"));
+        assert_eq!(k1.len(), 7 + 64);
+        assert!(k1[7..].chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn does_not_suppress_security_cors_warning() {
+        assert!(!is_suppressed_server_warning(
+            "security: no api key is set and cors allows all origins"
+        ));
+    }
+
+    #[test]
+    fn health_check_sends_bearer_header_on_loopback() {
+        use std::io::Read as _;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            req
+        });
+
+        assert!(is_server_healthy("127.0.0.1", port, Some("snarta_secret123")));
+        let received = handle.join().unwrap();
+        assert!(
+            received
+                .to_ascii_lowercase()
+                .contains("authorization: bearer snarta_secret123"),
+            "missing bearer header in request: {received}"
+        );
+        assert!(!is_server_healthy("0.0.0.0", port, Some("snarta_secret123")));
     }
 }

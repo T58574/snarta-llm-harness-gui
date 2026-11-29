@@ -14,6 +14,7 @@ use std::thread;
 pub struct AgentConfig {
     pub host: String,
     pub port: u16,
+    pub api_key: Option<String>,
     pub settings: ModelSettings,
     pub cwd: PathBuf,
     pub life_dir: PathBuf,
@@ -135,6 +136,7 @@ fn run_agent_loop(
         let stream = spawn_chat_stream(
             config.host.clone(),
             config.port,
+            config.api_key.clone(),
             messages.clone(),
             config.settings.clone(),
             tools,

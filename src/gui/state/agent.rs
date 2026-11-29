@@ -371,9 +371,11 @@ impl AppState {
 
         let settings = self.settings_for_active();
         let (host, port) = self.current_endpoint();
+        let api_key = self.current_api_key();
         let agent_config = crate::chat::engine::AgentConfig {
             host,
             port,
+            api_key,
             settings,
             cwd: self.paths.cwd.clone(),
             life_dir: self.paths.life_dir(),

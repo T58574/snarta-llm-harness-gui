@@ -344,6 +344,12 @@ impl Config {
     }
 
     pub fn validate(&self) -> io::Result<()> {
+        if !is_loopback_host(&self.server.host) {
+            return Err(invalid_input(format!(
+                "server.host '{}' must be a loopback address (127.0.0.1, ::1, or localhost)",
+                self.server.host
+            )));
+        }
         if self.server.port == 0 {
             return Err(invalid_input("server.port cannot be 0"));
         }
@@ -358,6 +364,23 @@ impl Config {
         }
         Ok(())
     }
+}
+
+pub fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() {
+        return false;
+    }
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let stripped = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(h);
+    stripped
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn invalid_input(msg: impl Into<String>) -> io::Error {
@@ -408,7 +431,7 @@ mod tests {
     #[test]
     fn settings_fields_serialize_and_deserialize_cleanly() {
         let mut cfg = Config::default();
-        cfg.server.host = "0.0.0.0".to_string();
+        cfg.server.host = "::1".to_string();
         cfg.server.port = 9090;
         cfg.server.health_timeout_secs = 45;
         cfg.vram.max_ctx_ceiling = 131072;
@@ -426,7 +449,7 @@ mod tests {
         cfg.save(&path).unwrap();
 
         let (loaded, _) = Config::load_or_create(&path).unwrap();
-        assert_eq!(loaded.server.host, "0.0.0.0");
+        assert_eq!(loaded.server.host, "::1");
         assert_eq!(loaded.server.port, 9090);
         assert_eq!(loaded.server.health_timeout_secs, 45);
         assert_eq!(loaded.vram.max_ctx_ceiling, 131072);
@@ -472,5 +495,22 @@ ctx = 65536
         assert_eq!(cfg.model_defaults.ctx, 65536);
         assert_eq!(cfg.server.default_max_ctx_ceiling, Some(131072));
         assert_eq!(cfg.vram.start_ctx, Some(8192));
+    }
+
+    #[test]
+    fn rejects_non_loopback_server_host() {
+        for allowed in ["127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost", "LOCALHOST"] {
+            assert!(is_loopback_host(allowed), "expected loopback: {allowed}");
+            let mut cfg = Config::default();
+            cfg.server.host = allowed.to_string();
+            assert!(cfg.validate().is_ok(), "expected valid config for {allowed}");
+        }
+
+        for forbidden in ["", "   ", "0.0.0.0", "::", "192.168.1.10", "10.0.0.5", "example.com"] {
+            assert!(!is_loopback_host(forbidden), "expected rejected: {forbidden}");
+            let mut cfg = Config::default();
+            cfg.server.host = forbidden.to_string();
+            assert!(cfg.validate().is_err(), "expected invalid config for {forbidden}");
+        }
     }
 }

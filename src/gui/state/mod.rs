@@ -215,6 +215,10 @@ impl AppState {
         self.server.endpoint()
     }
 
+    pub(crate) fn current_api_key(&self) -> Option<String> {
+        self.server.api_key()
+    }
+
     pub fn refresh_vram(&mut self) {
         let srv_pid = match self.server_status {
             ServerStatus::Running { pid, .. } => Some(pid),

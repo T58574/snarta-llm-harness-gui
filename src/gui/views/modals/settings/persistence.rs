@@ -357,8 +357,8 @@ impl SettingsModal {
         }
 
         let host = read_str(&self.host_input);
-        if host.is_empty() {
-            bad_fields.push("Хост llama-server");
+        if !crate::config::is_loopback_host(&host) {
+            bad_fields.push("Хост llama-server (только 127.0.0.1 / ::1 / localhost)");
         } else {
             next_cfg.server.host = host;
         }

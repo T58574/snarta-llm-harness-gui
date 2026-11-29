@@ -23,6 +23,7 @@ pub enum ServerStatus {
         port: u16,
         model: String,
         ctx: u32,
+        api_key: String,
     },
     Error(String),
 }
@@ -35,6 +36,7 @@ pub enum ServerProcessEvent {
         port: u16,
         model: String,
         ctx: u32,
+        api_key: String,
         active_build: Option<String>,
     },
     Failed(String),
@@ -66,6 +68,7 @@ impl ServerController {
                 port: lock.port,
                 model: lock.model,
                 ctx: lock.ctx,
+                api_key: lock.api_key,
             }
         } else {
             ServerStatus::Stopped
@@ -128,6 +131,13 @@ impl ServerController {
         }
     }
 
+    pub fn api_key(&self) -> Option<String> {
+        match &self.status {
+            ServerStatus::Running { api_key, .. } if !api_key.is_empty() => Some(api_key.clone()),
+            _ => None,
+        }
+    }
+
     pub fn update_config(&mut self, cfg: Config) {
         self.cfg = cfg;
     }
@@ -170,7 +180,7 @@ impl ServerController {
                 &should_cancel,
             );
             match res {
-                Ok(mut srv) => {
+                Ok((mut srv, api_key)) => {
                     // Stop or supersede request may have arrived while booting
                     if should_cancel() || stop_rx.try_recv().is_ok() {
                         srv.stop();
@@ -194,6 +204,7 @@ impl ServerController {
                         model: model_file.clone(),
                         build_id: build_id.clone(),
                         ctx,
+                        api_key: api_key.clone(),
                     };
                     if let Err(e) = lock.write(&paths.lock_file()) {
                         let _ = logger.error(&format!("failed to write lock file: {e}"));
@@ -205,6 +216,7 @@ impl ServerController {
                         port,
                         model: model_file,
                         ctx,
+                        api_key,
                         active_build: cfg.runtime.active_build.clone(),
                     });
 
@@ -273,6 +285,7 @@ impl ServerController {
                         port,
                         model,
                         ctx,
+                        api_key,
                         active_build,
                     } => {
                         if let Some(build) = active_build {
@@ -284,6 +297,7 @@ impl ServerController {
                             port,
                             model,
                             ctx,
+                            api_key,
                         };
                     }
                     ServerProcessEvent::Failed(err) => {
@@ -317,6 +331,7 @@ impl ServerController {
                         port: lock.port,
                         model: lock.model,
                         ctx: lock.ctx,
+                        api_key: lock.api_key,
                     };
                 }
             }
@@ -412,12 +427,14 @@ mod tests {
 
         ctrl.set_status(ServerStatus::Running {
             pid: 1234,
-            host: "0.0.0.0".to_string(),
+            host: "::1".to_string(),
             port: 9999,
             model: "test.gguf".to_string(),
             ctx: 4096,
+            api_key: "snarta_testkey".to_string(),
         });
-        assert_eq!(ctrl.endpoint(), ("0.0.0.0".to_string(), 9999));
+        assert_eq!(ctrl.endpoint(), ("::1".to_string(), 9999));
+        assert_eq!(ctrl.api_key(), Some("snarta_testkey".to_string()));
         assert_eq!(ctrl.running_pid(), Some(1234));
         assert_eq!(ctrl.running_ctx(), Some(4096));
 

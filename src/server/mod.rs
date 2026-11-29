@@ -26,12 +26,18 @@ pub struct LockState {
     pub build_id: String,
     #[serde(default)]
     pub ctx: u32,
+    #[serde(default)]
+    pub api_key: String,
 }
 
 impl LockState {
     pub fn read_active(lock_path: &Path) -> Option<Self> {
         let s: Self = toml::from_str(&fs::read_to_string(lock_path).ok()?).ok()?;
-        if procs::is_pid_alive(s.server_pid) && launch::is_server_healthy(&s.host, s.port) {
+        if crate::config::is_loopback_host(&s.host)
+            && !s.api_key.is_empty()
+            && procs::is_pid_alive(s.server_pid)
+            && launch::is_server_healthy(&s.host, s.port, Some(&s.api_key))
+        {
             return Some(s);
         }
         let _ = fs::remove_file(lock_path);
@@ -41,7 +47,10 @@ impl LockState {
     /// Lightweight lock check for UI polling: verifies PID liveness without blocking on HTTP `/health`.
     pub fn read_if_pid_alive(lock_path: &Path) -> Option<Self> {
         let s: Self = toml::from_str(&fs::read_to_string(lock_path).ok()?).ok()?;
-        if procs::is_pid_alive(s.server_pid) {
+        if crate::config::is_loopback_host(&s.host)
+            && !s.api_key.is_empty()
+            && procs::is_pid_alive(s.server_pid)
+        {
             return Some(s);
         }
         let _ = fs::remove_file(lock_path);
@@ -50,7 +59,22 @@ impl LockState {
 
     pub fn write(&self, lock_path: &Path) -> io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(|e| io::Error::other(e.to_string()))?;
-        fs::write(lock_path, body)
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(lock_path)?;
+            file.write_all(body.as_bytes())
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(lock_path, body)
+        }
     }
 }
 
@@ -82,17 +106,20 @@ pub fn resolve_active_server_exe(paths: &AppPaths, cfg: &Config) -> io::Result<(
 fn spawn_and_wait(
     exe: &Path,
     cmd_args: &[String],
+    api_key: &str,
     paths: &AppPaths,
     cfg: &Config,
     should_cancel: &dyn Fn() -> bool,
 ) -> io::Result<launch::ManagedServer> {
     let log = paths.llama_server_log_file();
-    let mut srv = launch::ManagedServer::spawn(exe, cmd_args, &log, cfg.limits.log_max_bytes)?;
+    let mut srv =
+        launch::ManagedServer::spawn(exe, cmd_args, api_key, &log, cfg.limits.log_max_bytes)?;
     let s = &cfg.server;
     if let Err(e) = launch::wait_until_healthy_cancellable(
         &mut srv,
         &s.host,
         s.port,
+        api_key,
         s.health_timeout_secs,
         should_cancel,
     ) {
@@ -126,8 +153,18 @@ pub fn start_with_auto_rollback(
     settings: &ModelSettings,
     ctx: u32,
     should_cancel: &dyn Fn() -> bool,
-) -> io::Result<launch::ManagedServer> {
+) -> io::Result<(launch::ManagedServer, String)> {
+    if !crate::config::is_loopback_host(&cfg.server.host) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to bind llama-server to non-loopback host '{}'",
+                cfg.server.host
+            ),
+        ));
+    }
     let (build_id, exe) = resolve_active_server_exe(paths, cfg)?;
+    let api_key = launch::generate_ephemeral_api_key()?;
     let pcache = settings
         .prompt_cache
         .then(|| prompt_cache_file(paths, &meta.file_name));
@@ -144,8 +181,8 @@ pub fn start_with_auto_rollback(
     let _ = logger.info(&format!("starting llama-server ({build_id}): {cmd_str}"));
     let _ = logger.info(&format!("llama-server launch params: {launch_params}"));
 
-    match spawn_and_wait(&exe, &cmd_args, paths, cfg, should_cancel) {
-        Ok(srv) => Ok(srv),
+    match spawn_and_wait(&exe, &cmd_args, &api_key, paths, cfg, should_cancel) {
+        Ok(srv) => Ok((srv, api_key)),
         Err(e) => {
             if e.kind() == io::ErrorKind::Interrupted || should_cancel() {
                 return Err(e);
@@ -163,9 +200,55 @@ pub fn start_with_auto_rollback(
                 let _ = logger.info(&format!(
                     "starting fallback llama-server ({fb_build}): {fb_cmd}"
                 ));
-                return spawn_and_wait(&fb_exe, &cmd_args, paths, cfg, should_cancel);
+                let srv = spawn_and_wait(&fb_exe, &cmd_args, &api_key, paths, cfg, should_cancel)?;
+                return Ok((srv, api_key));
             }
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_state_rejects_non_loopback_and_missing_api_key() {
+        let dir = std::env::temp_dir().join(format!("snarta_lock_sec_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let lock_path = dir.join("snarta.lock");
+
+        let bad_host = LockState {
+            snarta_pid: std::process::id(),
+            server_pid: std::process::id(),
+            host: "0.0.0.0".to_string(),
+            port: 8089,
+            model: "m.gguf".to_string(),
+            build_id: "b1".to_string(),
+            ctx: 8192,
+            api_key: "snarta_abc".to_string(),
+        };
+        bad_host.write(&lock_path).unwrap();
+        assert!(LockState::read_if_pid_alive(&lock_path).is_none());
+        assert!(!lock_path.exists());
+
+        let missing_key = LockState {
+            host: "127.0.0.1".to_string(),
+            api_key: String::new(),
+            ..bad_host.clone()
+        };
+        missing_key.write(&lock_path).unwrap();
+        assert!(LockState::read_if_pid_alive(&lock_path).is_none());
+
+        let valid = LockState {
+            host: "127.0.0.1".to_string(),
+            api_key: "snarta_valid".to_string(),
+            ..bad_host
+        };
+        valid.write(&lock_path).unwrap();
+        let loaded = LockState::read_if_pid_alive(&lock_path).unwrap();
+        assert_eq!(loaded.api_key, "snarta_valid");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

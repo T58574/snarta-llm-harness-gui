@@ -18,6 +18,7 @@ pub fn build_server_args(
         server.host.clone(),
         "--port".to_string(),
         server.port.to_string(),
+        "--no-webui".to_string(),
         "--jinja".to_string(),
         "-fit".to_string(),
         "off".to_string(),
@@ -136,7 +137,29 @@ pub fn build_server_args(
         }
     }
 
-    for extra in settings.extra_args.split_whitespace() {
+    const BLOCKED_EXTRA_FLAGS: &[&str] = &[
+        "--host",
+        "--port",
+        "--api-key",
+        "--api-key-file",
+        "--webui",
+        "--no-webui",
+        "--ssl-key-file",
+        "--ssl-cert-file",
+    ];
+
+    let mut extra_iter = settings.extra_args.split_whitespace().peekable();
+    while let Some(extra) = extra_iter.next() {
+        let flag_name = extra.split('=').next().unwrap_or(extra);
+        if BLOCKED_EXTRA_FLAGS.contains(&flag_name) {
+            if !extra.contains('=')
+                && extra_iter.peek().is_some_and(|next| !next.starts_with('-'))
+            {
+                extra_iter.next();
+            }
+            continue;
+        }
+
         if extra == "--no-mmap" {
             if let Some(pos) = args.iter().position(|a| a == "--load-mode") {
                 args.remove(pos);
@@ -149,13 +172,12 @@ pub fn build_server_args(
             continue;
         }
 
-        if extra.starts_with('-') {
-            let flag_name = extra.split('=').next().unwrap_or(extra);
-            if let Some(pos) = args.iter().position(|a| a == flag_name) {
+        if extra.starts_with('-')
+            && let Some(pos) = args.iter().position(|a| a == flag_name)
+        {
+            args.remove(pos);
+            if pos < args.len() && !args[pos].starts_with('-') {
                 args.remove(pos);
-                if pos < args.len() && !args[pos].starts_with('-') {
-                    args.remove(pos);
-                }
             }
         }
         args.push(extra.to_string());
@@ -508,5 +530,32 @@ mod tests {
         );
         assert!(args.contains(&"-md".to_string()));
         assert!(args.windows(2).any(|w| w == ["--spec-type", "draft-mtp"]));
+    }
+
+    #[test]
+    fn includes_no_webui_and_blocks_security_flag_overrides() {
+        let srv = ServerConfig::default();
+        let settings = ModelSettings {
+            extra_args: "--host 0.0.0.0 --host=192.168.1.5 --port 9999 --api-key fake --api-key=evil --webui -ncmoe 12".to_string(),
+            ..Default::default()
+        };
+        let args = build_server_args(
+            Path::new("models/gemma.gguf"),
+            &srv,
+            &settings,
+            None,
+            None,
+            None,
+        );
+        assert!(args.contains(&"--no-webui".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--host", "127.0.0.1"]));
+        assert!(args.windows(2).any(|w| w == ["--port", "8089"]));
+        assert!(args.windows(2).any(|w| w == ["-ncmoe", "12"]));
+        for forbidden in ["0.0.0.0", "192.168.1.5", "9999", "--api-key", "fake", "evil", "--webui"] {
+            assert!(
+                !args.iter().any(|a| a.contains(forbidden)),
+                "forbidden token leaked into args: {forbidden} -> {args:?}"
+            );
+        }
     }
 }

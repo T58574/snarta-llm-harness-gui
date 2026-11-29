@@ -84,15 +84,24 @@ impl MainWindow {
         });
 
         // Background channel & worker for exact debounced tokenization
-        let (tokenize_tx, tokenize_worker_rx) = std::sync::mpsc::channel::<(String, u16, String)>();
+        let (tokenize_tx, tokenize_worker_rx) =
+            std::sync::mpsc::channel::<(String, u16, Option<String>, String)>();
         let (tokenize_result_tx, tokenize_result_rx) = std::sync::mpsc::channel::<(String, usize)>();
         std::thread::spawn(move || {
-            while let Ok((host, port, text)) = tokenize_worker_rx.recv() {
+            while let Ok((mut host, mut port, mut api_key, text)) = tokenize_worker_rx.recv() {
                 let mut latest_text = text;
-                while let Ok((_, _, newer)) = tokenize_worker_rx.try_recv() {
+                while let Ok((h, p, k, newer)) = tokenize_worker_rx.try_recv() {
+                    host = h;
+                    port = p;
+                    api_key = k;
                     latest_text = newer;
                 }
-                if let Ok(count) = crate::chat::client::count_tokens_exact(&host, port, &latest_text) {
+                if let Ok(count) = crate::chat::client::count_tokens_exact(
+                    &host,
+                    port,
+                    api_key.as_deref(),
+                    &latest_text,
+                ) {
                     let _ = tokenize_result_tx.send((latest_text, count));
                 }
             }
@@ -173,9 +182,19 @@ impl MainWindow {
                                 updated = true;
                             } else {
                                 let st = state_clone.read(cx);
-                                if let ServerStatus::Running { port, .. } = st.server_status {
-                                    let host = st.cfg.server.host.clone();
-                                    let _ = tokenize_tx.send((host, port, cur_input));
+                                if let ServerStatus::Running {
+                                    ref host,
+                                    port,
+                                    ref api_key,
+                                    ..
+                                } = st.server_status
+                                {
+                                    let _ = tokenize_tx.send((
+                                        host.clone(),
+                                        port,
+                                        (!api_key.is_empty()).then(|| api_key.clone()),
+                                        cur_input,
+                                    ));
                                 } else {
                                     state_clone.update(cx, |s, _| {
                                         s.draft_tokens = None;

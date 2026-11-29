@@ -52,6 +52,7 @@ impl ActiveStream {
 pub fn spawn_chat_stream(
     host: String,
     port: u16,
+    api_key: Option<String>,
     messages: Vec<Value>,
     settings: ModelSettings,
     tools: Option<Value>,
@@ -61,22 +62,42 @@ pub fn spawn_chat_stream(
     let cancel_clone = Arc::clone(&cancel);
 
     thread::spawn(move || {
-        run_sse_stream(&host, port, messages, &settings, tools, &tx, &cancel_clone);
+        run_sse_stream(
+            &host,
+            port,
+            api_key.as_deref(),
+            messages,
+            &settings,
+            tools,
+            &tx,
+            &cancel_clone,
+        );
     });
 
     ActiveStream { rx, cancel }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_sse_stream(
     host: &str,
     port: u16,
+    api_key: Option<&str>,
     messages: Vec<Value>,
     settings: &ModelSettings,
     tools: Option<Value>,
     tx: &Sender<StreamEvent>,
     cancel: &Arc<AtomicBool>,
 ) {
-    let url = format!("http://{host}:{port}/v1/chat/completions");
+    if !crate::config::is_loopback_host(host) {
+        let _ = tx.send(StreamEvent::Error(format!(
+            "refusing to connect to non-loopback host '{host}'"
+        )));
+        return;
+    }
+    let url = format!(
+        "http://{}:{port}/v1/chat/completions",
+        crate::server::launch::format_host_for_url(host)
+    );
     let mut body = json!({
         "messages": messages,
         "stream": true,
@@ -94,12 +115,14 @@ fn run_sse_stream(
         body["tools"] = t;
     }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(STREAM_TIMEOUT_SECS)))
-        .build()
-        .into();
+    let agent = crate::server::launch::local_http_agent(Duration::from_secs(STREAM_TIMEOUT_SECS));
 
-    let mut resp = match agent.post(&url).send_json(&body) {
+    let mut req = agent.post(&url);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", &format!("Bearer {key}"));
+    }
+
+    let mut resp = match req.send_json(&body) {
         Ok(r) => r,
         Err(e) => {
             let _ = tx.send(StreamEvent::Error(format!("llama.cpp error: {e}")));
@@ -215,21 +238,35 @@ fn run_sse_stream(
 
 /// Exactly counts tokens for `content` using llama-server's `/tokenize` endpoint.
 /// Returns the exact count calculated by the loaded model's compiled tokenizer.
-pub fn count_tokens_exact(host: &str, port: u16, content: &str) -> io::Result<usize> {
+pub fn count_tokens_exact(
+    host: &str,
+    port: u16,
+    api_key: Option<&str>,
+    content: &str,
+) -> io::Result<usize> {
     if content.trim().is_empty() {
         return Ok(0);
     }
-    let url = format!("http://{host}:{port}/tokenize");
+    if !crate::config::is_loopback_host(host) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing to connect to non-loopback host '{host}'"),
+        ));
+    }
+    let url = format!(
+        "http://{}:{port}/tokenize",
+        crate::server::launch::format_host_for_url(host)
+    );
     let body = json!({
         "content": content,
         "add_special": false,
     });
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_millis(600)))
-        .build()
-        .into();
-    let mut resp = agent
-        .post(&url)
+    let agent = crate::server::launch::local_http_agent(Duration::from_millis(600));
+    let mut req = agent.post(&url);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", &format!("Bearer {key}"));
+    }
+    let mut resp = req
         .send_json(&body)
         .map_err(|e| io::Error::other(format!("tokenize request failed: {e}")))?;
     let val: Value = resp
@@ -390,5 +427,22 @@ mod tests {
         apply_reasoning_request_fields(&mut high_body, "high");
         assert_eq!(high_body["reasoning_effort"], "high");
         assert_eq!(high_body["chat_template_kwargs"]["enable_thinking"], true);
+    }
+
+    #[test]
+    fn refuses_non_loopback_host_for_chat_and_tokenize() {
+        let err = count_tokens_exact("192.168.1.5", 8089, Some("k"), "hello").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let stream = spawn_chat_stream(
+            "0.0.0.0".to_string(),
+            8089,
+            Some("k".to_string()),
+            Vec::new(),
+            ModelSettings::default(),
+            None,
+        );
+        let ev = stream.rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(ev, StreamEvent::Error(msg) if msg.contains("non-loopback")));
     }
 }
