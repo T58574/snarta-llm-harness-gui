@@ -80,6 +80,13 @@ pub fn build_server_args(
     let mmproj_file = match settings.mmproj.as_deref().map(str::trim) {
         None | Some("") | Some("none") | Some("off") | Some("false") => None,
         Some("auto") => find_matching_mmproj(model_path),
+        Some("on") | Some("true") => find_matching_mmproj(model_path).or_else(|| {
+            let parent = model_path.parent()?;
+            list_matching_aux_gguf(parent, "mmproj")
+                .into_iter()
+                .next()
+                .map(|name| parent.join(name))
+        }),
         Some(mm) => {
             let p = Path::new(mm);
             if p.is_absolute() {
@@ -96,12 +103,17 @@ pub fn build_server_args(
         args.push(mm_path.to_string_lossy().into_owned());
     }
 
-    // Auto speculative decoding for MTP models (companion mtp-*.gguf or nextn predict layers)
-    let mtp_file = match settings.mtp.as_deref() {
+    // Speculative decoding for MTP models (companion mtp-*.gguf or built-in nextn predict layers)
+    let mtp_mode = settings.mtp.as_deref().map(str::trim);
+    let mtp_disabled = matches!(mtp_mode, Some("none") | Some("off") | Some("false"));
+    let mtp_forced_on = matches!(mtp_mode, Some("on") | Some("true"));
+    let mtp_file = match mtp_mode {
         Some("none") | Some("off") | Some("false") => None,
-        Some("auto") | None => find_matching_mtp_layer(model_path),
-        Some(custom) if !custom.trim().is_empty() => {
-            let p = Path::new(custom.trim());
+        Some("auto") | Some("on") | Some("true") | None | Some("") => {
+            find_matching_mtp_layer(model_path)
+        }
+        Some(custom) => {
+            let p = Path::new(custom);
             if p.is_absolute() {
                 Some(p.to_path_buf())
             } else if let Some(parent) = model_path.parent() {
@@ -110,7 +122,6 @@ pub fn build_server_args(
                 Some(p.to_path_buf())
             }
         }
-        _ => None,
     };
 
     if let Some(mtp_path) = mtp_file {
@@ -120,7 +131,10 @@ pub fn build_server_args(
             args.push("--spec-type".to_string());
             args.push("draft-mtp".to_string());
         }
-    } else if meta.is_some_and(GgufMeta::has_mtp) && !settings.extra_args.contains("--spec-") {
+    } else if !mtp_disabled
+        && (mtp_forced_on || meta.is_some_and(GgufMeta::has_mtp))
+        && !settings.extra_args.contains("--spec-")
+    {
         args.push("--spec-type".to_string());
         args.push("draft-mtp".to_string());
     }
@@ -195,6 +209,26 @@ pub fn quote_arg(s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+pub fn list_matching_aux_gguf(models_dir: &Path, keyword: &str) -> Vec<String> {
+    let kw = keyword.to_ascii_lowercase();
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(models_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Some(ext) = path.extension()
+                && ext.eq_ignore_ascii_case("gguf")
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && name.to_ascii_lowercase().contains(&kw)
+            {
+                files.push(name.to_string());
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 pub fn find_matching_mmproj(model_path: &Path) -> Option<std::path::PathBuf> {
@@ -511,6 +545,59 @@ mod tests {
             None,
         );
         assert!(args.windows(2).any(|w| w == ["-ncmoe", "6"]));
+    }
+
+    #[test]
+    fn disables_spec_type_mtp_when_explicitly_none() {
+        let srv = ServerConfig::default();
+        let settings = ModelSettings {
+            mtp: Some("none".to_string()),
+            ..Default::default()
+        };
+        let meta = GgufMeta {
+            file_name: "Qwen4-35B-A3B.gguf".to_string(),
+            path: PathBuf::from("Qwen4-35B-A3B.gguf"),
+            total_size_bytes: 1000,
+            quant_label: "Q4_K_M".to_string(),
+            architecture: "qwen4exp".to_string(),
+            block_count: 41,
+            kv_layer_count: 10,
+            head_count_kv: 2,
+            head_dim: 256,
+            context_length: 1048576,
+            nextn_predict_layers: 1,
+            supports_reasoning: true,
+            reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
+        };
+        let args = build_server_args(
+            Path::new("Qwen4-35B-A3B.gguf"),
+            &srv,
+            &settings,
+            Some(&meta),
+            None,
+            None,
+        );
+        assert!(!args.contains(&"--spec-type".to_string()));
+        assert!(!args.contains(&"draft-mtp".to_string()));
+        assert!(!args.contains(&"-md".to_string()));
+    }
+
+    #[test]
+    fn forces_spec_type_mtp_when_explicitly_on() {
+        let srv = ServerConfig::default();
+        let settings = ModelSettings {
+            mtp: Some("on".to_string()),
+            ..Default::default()
+        };
+        let args = build_server_args(
+            Path::new("models/m.gguf"),
+            &srv,
+            &settings,
+            None,
+            None,
+            None,
+        );
+        assert!(args.windows(2).any(|w| w == ["--spec-type", "draft-mtp"]));
     }
 
     #[test]

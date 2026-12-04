@@ -16,7 +16,7 @@ impl SettingsModal {
         state_entity: &Entity<AppState>,
         cx: &mut App,
     ) -> AnyElement {
-        let (available_models, has_override, default_settings) = {
+        let (available_models, has_override, default_settings, models_dir) = {
             let st = state_entity.read(cx);
             let sel = self.shared.borrow().selected_model.clone();
             let has_ov = sel
@@ -26,6 +26,7 @@ impl SettingsModal {
                 st.available_models.clone(),
                 has_ov,
                 st.cfg.model_defaults.clone(),
+                st.paths.models_dir(),
             )
         };
 
@@ -38,6 +39,8 @@ impl SettingsModal {
             prompt_cache,
             reasoning_effort,
             reasoning_preserve,
+            mmproj_mode,
+            mtp_mode,
         ) = {
             let s = self.shared.borrow();
             (
@@ -49,6 +52,8 @@ impl SettingsModal {
                 s.prompt_cache,
                 s.reasoning_effort.clone(),
                 s.reasoning_preserve,
+                s.mmproj_mode.clone(),
+                s.mtp_mode.clone(),
             )
         };
 
@@ -80,7 +85,11 @@ impl SettingsModal {
                 mlock,
                 mmap,
                 prompt_cache,
+                &mmproj_mode,
+                &mtp_mode,
+                &models_dir,
                 state_entity,
+                cx,
             ))
             .into_any_element()
     }
@@ -449,6 +458,7 @@ impl SettingsModal {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_launch_section(
         &self,
         kv_type: &str,
@@ -456,9 +466,15 @@ impl SettingsModal {
         mlock: bool,
         mmap: bool,
         prompt_cache: bool,
+        mmproj_mode: &str,
+        mtp_mode: &str,
+        models_dir: &std::path::Path,
         state_entity: &Entity<AppState>,
+        cx: &App,
     ) -> AnyElement {
         let kv_types = ["f16", "q8_0", "q4_0"];
+        let mmproj_files = crate::server::args::list_matching_aux_gguf(models_dir, "mmproj");
+        let mtp_files = crate::server::args::list_matching_aux_gguf(models_dir, "mtp");
 
         v_flex()
             .gap_2p5()
@@ -567,22 +583,117 @@ impl SettingsModal {
                 state_entity,
                 |s| &mut s.prompt_cache,
             ))
-            .child(Self::render_field(
+            .child(self.render_aux_mode_selector(
+                "mmproj",
                 "Проектор зрения mmproj",
-                "Имя файла mmproj-*.gguf, auto для автопоиска или пусто для отключения",
+                "Вкл / Выкл / Автопоиск подходящего mmproj-*.gguf или выбор конкретного файла",
+                mmproj_mode,
+                &mmproj_files,
                 &self.mmproj_input,
+                state_entity,
+                |s| &mut s.mmproj_mode,
+                cx,
             ))
-            .child(Self::render_field(
+            .child(self.render_aux_mode_selector(
+                "mtp",
                 "Спекулятивный драфт MTP",
-                "Файл mtp-*.gguf, auto для автопоиска или none для выключения",
+                "Вкл / Выкл (в т.ч. встроенного MTP) / Авто / Выбор файла mtp-*.gguf",
+                mtp_mode,
+                &mtp_files,
                 &self.mtp_input,
+                state_entity,
+                |s| &mut s.mtp_mode,
+                cx,
             ))
             .child(Self::render_field(
                 "Дополнительные аргументы сервера",
-                "Произвольные флаги запуска, например -ncmoe 7",
+                "Произвольные флаги запуска, например -ncmoe 18",
                 &self.extra_args_input,
             ))
             .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_aux_mode_selector(
+        &self,
+        id_prefix: &'static str,
+        title: &'static str,
+        hint: &'static str,
+        current_mode: &str,
+        available_files: &[String],
+        input: &Entity<gpui_component::input::InputState>,
+        state_entity: &Entity<AppState>,
+        field: fn(&mut SettingsState) -> &mut String,
+        cx: &App,
+    ) -> AnyElement {
+        let modes = [
+            ("on", "Вкл"),
+            ("none", "Выкл"),
+            ("auto", "Авто"),
+            ("custom", "Выбор"),
+        ];
+        let current_val = input.read(cx).value().trim().to_string();
+
+        let mut container = v_flex()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_size(rems(0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(COLOR_TEXT_PRIMARY)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(rems(0.75))
+                    .text_color(COLOR_TEXT_MUTED)
+                    .child(hint),
+            )
+            .child(h_flex().gap_1p5().children(modes.iter().map(|(key, label)| {
+                let is_sel = current_mode == *key;
+                let key_str = (*key).to_string();
+                let shared = self.shared.clone();
+                let state_entity = state_entity.clone();
+                let btn = Button::new(format!("{id_prefix}-mode-{key}"))
+                    .with_size(Size::Small)
+                    .label(*label)
+                    .on_click(move |_, _, cx| {
+                        let mut s = shared.borrow_mut();
+                        *field(&mut s) = key_str.clone();
+                        drop(s);
+                        state_entity.update(cx, |_, cx| cx.notify());
+                    });
+                if is_sel { btn.primary() } else { btn.outline() }
+            })));
+
+        if current_mode == "custom" {
+            if !available_files.is_empty() {
+                container = container.child(
+                    h_flex()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .children(available_files.iter().map(|fname| {
+                            let is_sel = current_val == *fname;
+                            let fname_clone = fname.clone();
+                            let inp = input.clone();
+                            let state_entity = state_entity.clone();
+                            let btn = Button::new(format!("{id_prefix}-file-{fname}"))
+                                .with_size(Size::Small)
+                                .label(fname.clone())
+                                .on_click(move |_, window, cx| {
+                                    inp.update(cx, |s, cx| {
+                                        s.set_value(fname_clone.clone(), window, cx);
+                                    });
+                                    state_entity.update(cx, |_, cx| cx.notify());
+                                });
+                            if is_sel { btn.primary() } else { btn.outline() }
+                        })),
+                );
+            }
+            container = container.child(gpui_component::input::Input::new(input));
+        }
+
+        container.into_any_element()
     }
 
     fn render_model_bool_toggle(

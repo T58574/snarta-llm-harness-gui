@@ -46,7 +46,19 @@ pub struct SettingsState {
     pub prompt_cache: bool,
     pub reasoning_effort: String,
     pub reasoning_preserve: bool,
+    pub mmproj_mode: String,
+    pub mtp_mode: String,
     pub search_provider: String,
+}
+
+pub(super) fn split_aux_mode(val: Option<&str>, default_mode: &str) -> (String, String) {
+    match val.map(str::trim) {
+        None | Some("") => (default_mode.to_string(), String::new()),
+        Some("none") | Some("off") | Some("false") => ("none".to_string(), String::new()),
+        Some("auto") => ("auto".to_string(), String::new()),
+        Some("on") | Some("true") => ("on".to_string(), String::new()),
+        Some(custom) => ("custom".to_string(), custom.to_string()),
+    }
 }
 
 #[derive(Clone)]
@@ -104,6 +116,9 @@ impl SettingsModal {
             .map(|m| cfg.model_settings(m))
             .unwrap_or_else(|| cfg.model_defaults.clone());
 
+        let (mmproj_mode, mmproj_file) = split_aux_mode(ms.mmproj.as_deref(), "none");
+        let (mtp_mode, mtp_file) = split_aux_mode(ms.mtp.as_deref(), "auto");
+
         let shared = Rc::new(RefCell::new(SettingsState {
             current_tab: SettingsTab::General,
             default_persona: cfg.default_persona.clone(),
@@ -118,6 +133,8 @@ impl SettingsModal {
             prompt_cache: ms.prompt_cache,
             reasoning_effort: ms.reasoning_effort.clone(),
             reasoning_preserve: ms.reasoning_preserve,
+            mmproj_mode,
+            mtp_mode,
             search_provider: cfg.search.provider.clone(),
         }));
 
@@ -156,8 +173,8 @@ impl SettingsModal {
             ngl_input: new_inp(ms.ngl.to_string(), window, cx),
             batch_input: new_inp(ms.batch.to_string(), window, cx),
             ubatch_input: new_inp(ms.ubatch.to_string(), window, cx),
-            mmproj_input: new_inp(ms.mmproj.unwrap_or_default(), window, cx),
-            mtp_input: new_inp(ms.mtp.unwrap_or_else(|| "auto".to_string()), window, cx),
+            mmproj_input: new_inp(mmproj_file, window, cx),
+            mtp_input: new_inp(mtp_file, window, cx),
             extra_args_input: new_inp(ms.extra_args, window, cx),
             host_input: new_inp(cfg.server.host.clone(), window, cx),
             port_input: new_inp(cfg.server.port.to_string(), window, cx),

@@ -147,6 +147,8 @@ impl SettingsModal {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let (mmproj_mode, mmproj_file) = super::split_aux_mode(ms.mmproj.as_deref(), "none");
+        let (mtp_mode, mtp_file) = super::split_aux_mode(ms.mtp.as_deref(), "auto");
         {
             let mut s = self.shared.borrow_mut();
             s.kv_type = ms.kv_type.clone();
@@ -156,6 +158,8 @@ impl SettingsModal {
             s.prompt_cache = ms.prompt_cache;
             s.reasoning_effort = ms.reasoning_effort.clone();
             s.reasoning_preserve = ms.reasoning_preserve;
+            s.mmproj_mode = mmproj_mode;
+            s.mtp_mode = mtp_mode;
         }
 
         let set_inp = |inp: &Entity<InputState>, val: String, window: &mut Window, cx: &mut App| {
@@ -177,18 +181,8 @@ impl SettingsModal {
         set_inp(&self.ngl_input, ms.ngl.to_string(), window, cx);
         set_inp(&self.batch_input, ms.batch.to_string(), window, cx);
         set_inp(&self.ubatch_input, ms.ubatch.to_string(), window, cx);
-        set_inp(
-            &self.mmproj_input,
-            ms.mmproj.clone().unwrap_or_default(),
-            window,
-            cx,
-        );
-        set_inp(
-            &self.mtp_input,
-            ms.mtp.clone().unwrap_or_else(|| "auto".to_string()),
-            window,
-            cx,
-        );
+        set_inp(&self.mmproj_input, mmproj_file, window, cx);
+        set_inp(&self.mtp_input, mtp_file, window, cx);
         set_inp(&self.extra_args_input, ms.extra_args.clone(), window, cx);
     }
 
@@ -205,6 +199,8 @@ impl SettingsModal {
             prompt_cache,
             reasoning_effort,
             reasoning_preserve,
+            mmproj_mode,
+            mtp_mode,
             search_provider,
         ) = {
             let s = self.shared.borrow();
@@ -220,6 +216,8 @@ impl SettingsModal {
                 s.prompt_cache,
                 s.reasoning_effort.clone(),
                 s.reasoning_preserve,
+                s.mmproj_mode.clone(),
+                s.mtp_mode.clone(),
                 s.search_provider.clone(),
             )
         };
@@ -335,17 +333,31 @@ impl SettingsModal {
         ms.reasoning_effort = reasoning_effort;
         ms.reasoning_preserve = reasoning_preserve;
 
-        let mmproj_val = read_str(&self.mmproj_input);
-        ms.mmproj = if mmproj_val.is_empty() || mmproj_val == "none" {
-            None
-        } else {
-            Some(mmproj_val)
+        ms.mmproj = match mmproj_mode.as_str() {
+            "none" => None,
+            "auto" => Some("auto".to_string()),
+            "on" => Some("on".to_string()),
+            _ => {
+                let mmproj_val = read_str(&self.mmproj_input);
+                if mmproj_val.is_empty() || mmproj_val == "none" {
+                    None
+                } else {
+                    Some(mmproj_val)
+                }
+            }
         };
-        let mtp_val = read_str(&self.mtp_input);
-        ms.mtp = if mtp_val.is_empty() {
-            None
-        } else {
-            Some(mtp_val)
+        ms.mtp = match mtp_mode.as_str() {
+            "none" => Some("none".to_string()),
+            "auto" => Some("auto".to_string()),
+            "on" => Some("on".to_string()),
+            _ => {
+                let mtp_val = read_str(&self.mtp_input);
+                if mtp_val.is_empty() {
+                    Some("none".to_string())
+                } else {
+                    Some(mtp_val)
+                }
+            }
         };
         ms.extra_args = read_str(&self.extra_args_input);
 

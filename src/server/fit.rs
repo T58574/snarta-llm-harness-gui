@@ -71,8 +71,7 @@ pub fn calculate_fit(
     let mut weights_bytes = meta.total_size_bytes;
     if let Some(ref mm) = settings.mmproj
         && !mm.is_empty()
-        && mm != "none"
-        && mm != "auto"
+        && !matches!(mm.as_str(), "none" | "off" | "false" | "auto" | "on" | "true")
     {
         let mm_path = if std::path::Path::new(mm).is_absolute() {
             std::path::PathBuf::from(mm)
