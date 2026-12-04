@@ -534,15 +534,14 @@ pub fn firecrawl_crawl(
         .ok_or_else(|| io::Error::other(format!("Firecrawl crawl did not return job id: {start}")))?;
 
     let deadline = Instant::now() + Duration::from_secs(25);
-    let mut latest = Value::Null;
-    loop {
+    let latest = loop {
         std::thread::sleep(Duration::from_millis(1200));
-        latest = get_firecrawl(api_key, &format!("/v2/crawl/{job_id}"), "Firecrawl crawl status")?;
-        let status = latest["status"].as_str().unwrap_or("");
+        let poll = get_firecrawl(api_key, &format!("/v2/crawl/{job_id}"), "Firecrawl crawl status")?;
+        let status = poll["status"].as_str().unwrap_or("");
         if matches!(status, "completed" | "failed" | "cancelled") || Instant::now() >= deadline {
-            break;
+            break poll;
         }
-    }
+    };
 
     let cost = extract_credits_used(&latest, 1);
     AlexandriaTracker::global().record_spent(life_dir, cost);
