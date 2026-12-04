@@ -103,27 +103,12 @@ pub fn build_server_args(
         args.push(mm_path.to_string_lossy().into_owned());
     }
 
-    // Auto-detect optimal -ncmoe for MoE models (e.g. Qwen4-35B-A3B, Gemma 4 A4B) if not overridden.
-    let model_fname = model_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    let auto_ncmoe = if settings.extra_args.contains("-ncmoe") {
-        None
-    } else {
-        detect_optimal_ncmoe(model_fname, ctx)
-    };
-    let uses_cpu_moe_offload = settings.extra_args.contains("-ncmoe") || auto_ncmoe.is_some();
-
-    // Speculative decoding for MTP models (companion mtp-*.gguf or built-in nextn predict layers).
-    // On MoE models with CPU expert offloading (-ncmoe), built-in MTP slows down CPU expert
-    // evaluation and consumes extra VRAM, so auto-MTP stays off unless explicitly forced on.
+    // Speculative decoding for MTP models (companion mtp-*.gguf or built-in nextn predict layers)
     let mtp_mode = settings.mtp.as_deref().map(str::trim);
     let mtp_disabled = matches!(mtp_mode, Some("none") | Some("off") | Some("false"));
     let mtp_forced_on = matches!(mtp_mode, Some("on") | Some("true"));
     let mtp_file = match mtp_mode {
         Some("none") | Some("off") | Some("false") => None,
-        Some("auto") | None | Some("") if uses_cpu_moe_offload => None,
         Some("auto") | Some("on") | Some("true") | None | Some("") => {
             find_matching_mtp_layer(model_path)
         }
@@ -147,16 +132,23 @@ pub fn build_server_args(
             args.push("draft-mtp".to_string());
         }
     } else if !mtp_disabled
-        && (mtp_forced_on || (!uses_cpu_moe_offload && meta.is_some_and(GgufMeta::has_mtp)))
+        && (mtp_forced_on || meta.is_some_and(GgufMeta::has_mtp))
         && !settings.extra_args.contains("--spec-")
     {
         args.push("--spec-type".to_string());
         args.push("draft-mtp".to_string());
     }
 
-    if let Some(nc) = auto_ncmoe {
-        args.push("-ncmoe".to_string());
-        args.push(nc.to_string());
+    // Auto-detect optimal -ncmoe for MoE models (e.g. Gemma 4 A4B) if not overridden
+    if !settings.extra_args.contains("-ncmoe") {
+        let model_fname = model_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if let Some(nc) = detect_optimal_ncmoe_from_name(model_fname) {
+            args.push("-ncmoe".to_string());
+            args.push(nc.to_string());
+        }
     }
 
     const BLOCKED_EXTRA_FLAGS: &[&str] = &[
@@ -309,47 +301,9 @@ pub fn find_matching_mtp_layer(model_path: &Path) -> Option<std::path::PathBuf> 
 }
 
 pub fn detect_optimal_ncmoe_from_name(name: &str) -> Option<u32> {
-    detect_optimal_ncmoe(name, 32768)
-}
-
-pub fn detect_optimal_ncmoe(name: &str, ctx: u32) -> Option<u32> {
     let lower = name.to_ascii_lowercase();
-
-    // Benchmarked profile for Qwen4-35B-A3B hybrid SSM/MoE on 16 GiB VRAM:
-    // 32K -> -ncmoe 18 (~900 MiB headroom, ~28.6 t/s), 64K+ -> -ncmoe 19 (~950 MiB headroom, ~27.9 t/s).
-    let is_qwen4_35b_moe = (lower.contains("qwen4") || lower.contains("qwen-4"))
-        && (lower.contains("a3b") || lower.contains("35b"));
-    if is_qwen4_35b_moe {
-        let long_ctx_bump = u32::from(ctx > 32768);
-        if lower.contains("-q8") || lower.contains("_q8") || lower.contains(".q8") {
-            return Some(30 + long_ctx_bump);
-        } else if lower.contains("-q6")
-            || lower.contains("_q6")
-            || lower.contains(".q6")
-            || lower.contains("-q5")
-            || lower.contains("_q5")
-            || lower.contains(".q5")
-        {
-            return Some(24 + long_ctx_bump);
-        } else if lower.contains("-q4")
-            || lower.contains("_q4")
-            || lower.contains(".q4")
-            || lower.contains("iq4")
-        {
-            return Some(18 + long_ctx_bump);
-        } else if lower.contains("-q3")
-            || lower.contains("_q3")
-            || lower.contains(".q3")
-            || lower.contains("iq3")
-        {
-            return Some(14 + long_ctx_bump);
-        }
-        return Some(18 + long_ctx_bump);
-    }
-
     let is_moe = lower.contains("moe")
         || lower.contains("a4b")
-        || lower.contains("a3b")
         || lower.contains("gemma-4")
         || lower.contains("gemma4")
         || lower.contains("mixtral")
@@ -690,53 +644,5 @@ mod tests {
                 "forbidden token leaked into args: {forbidden} -> {args:?}"
             );
         }
-    }
-
-    #[test]
-    fn auto_tunes_qwen4_35b_a3b_ncmoe_and_disables_auto_mtp() {
-        let srv = ServerConfig::default();
-        let meta = GgufMeta {
-            file_name: "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf".to_string(),
-            path: PathBuf::from("models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"),
-            total_size_bytes: 21_000_000_000,
-            quant_label: "UD-Q4_K_M".to_string(),
-            architecture: "qwen4exp".to_string(),
-            block_count: 41,
-            kv_layer_count: 10,
-            head_count_kv: 2,
-            head_dim: 256,
-            context_length: 262144,
-            nextn_predict_layers: 1,
-            supports_reasoning: true,
-            reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
-        };
-
-        // 32K -> -ncmoe 18, no auto-MTP (MTP hurts CPU-offloaded MoE speed and VRAM)
-        let settings_32k = ModelSettings {
-            ctx: 32768,
-            ..Default::default()
-        };
-        let args_32k = build_server_args(&meta.path, &srv, &settings_32k, Some(&meta), None, None);
-        assert!(args_32k.windows(2).any(|w| w == ["-ncmoe", "18"]), "args_32k: {args_32k:?}");
-        assert!(!args_32k.contains(&"--spec-type".to_string()));
-
-        // 64K -> -ncmoe 19
-        let settings_64k = ModelSettings {
-            ctx: 65536,
-            ..Default::default()
-        };
-        let args_64k = build_server_args(&meta.path, &srv, &settings_64k, Some(&meta), None, None);
-        assert!(args_64k.windows(2).any(|w| w == ["-ncmoe", "19"]), "args_64k: {args_64k:?}");
-        assert!(!args_64k.contains(&"--spec-type".to_string()));
-
-        // Explicit mtp="on" still overrides and enables draft-mtp
-        let settings_forced = ModelSettings {
-            ctx: 32768,
-            mtp: Some("on".to_string()),
-            ..Default::default()
-        };
-        let args_forced =
-            build_server_args(&meta.path, &srv, &settings_forced, Some(&meta), None, None);
-        assert!(args_forced.windows(2).any(|w| w == ["--spec-type", "draft-mtp"]));
     }
 }
