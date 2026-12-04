@@ -203,7 +203,9 @@ pub fn harness_grep(
     life_dir: &Path,
     query: &str,
     sub_path: Option<&str>,
+    glob_filter: Option<&str>,
     limit: usize,
+    max_bytes: u64,
 ) -> io::Result<String> {
     let clean_query = query.trim();
     if clean_query.is_empty() {
@@ -212,6 +214,9 @@ pub fn harness_grep(
             "query is required",
         ));
     }
+    let clean_glob = glob_filter
+        .map(str::trim)
+        .filter(|g| !g.is_empty());
 
     let base_dir = resolve_user_path(cwd, life_dir, sub_path.unwrap_or("."))?;
     if !base_dir.exists() {
@@ -221,18 +226,41 @@ pub fn harness_grep(
         ));
     }
 
-    if let Ok(rg_output) = run_ripgrep(&base_dir, clean_query, limit)
+    if let Ok(rg_output) = run_ripgrep(&base_dir, clean_query, clean_glob, limit)
         && !rg_output.trim().is_empty()
     {
-        return Ok(rg_output);
+        return Ok(cap_grep_output(&rg_output, limit, max_bytes as usize));
     }
+
+    let glob_matcher = clean_glob
+        .map(|g| {
+            GlobBuilder::new(&g.replace('\\', "/"))
+                .literal_separator(true)
+                .backslash_escape(false)
+                .build()
+                .map(|b| b.compile_matcher())
+        })
+        .transpose()
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("INVALID_GLOB_PATTERN: {e}"),
+            )
+        })?;
 
     let mut matches = Vec::new();
     if base_dir.is_file() {
         let root = base_dir.parent().unwrap_or(&base_dir);
         grep_single_file(root, &base_dir, clean_query, limit, &mut matches);
     } else {
-        walk_and_grep(&base_dir, &base_dir, clean_query, limit, &mut matches)?;
+        walk_and_grep(
+            &base_dir,
+            &base_dir,
+            clean_query,
+            glob_matcher.as_ref(),
+            limit,
+            &mut matches,
+        )?;
     }
 
     if matches.is_empty() {
@@ -241,20 +269,60 @@ pub fn harness_grep(
         ));
     }
 
-    let count = matches.len();
-    let note = if count >= limit {
-        format!("\n... (showing maximum {limit} matches)")
-    } else {
-        String::new()
-    };
-
-    Ok(format!(
-        "{}\nTotal matches: {count}{note}",
-        matches.join("\n")
-    ))
+    let joined = matches.join("\n");
+    Ok(cap_grep_output(&joined, limit, max_bytes as usize))
 }
 
-fn run_ripgrep(base_dir: &Path, query: &str, limit: usize) -> io::Result<String> {
+/// Caps total grep output lines, per-line length (to keep minified files out of context),
+/// and total output bytes.
+pub fn cap_grep_output(raw: &str, max_lines: usize, max_bytes: usize) -> String {
+    const MAX_LINE_CHARS: usize = 300;
+    let byte_cap = max_bytes.max(2048);
+    let mut kept = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut total_lines = 0usize;
+    let mut truncated_reason: Option<String> = None;
+
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        total_lines += 1;
+        if kept.len() >= max_lines {
+            truncated_reason = Some(format!("showing first {max_lines} matches"));
+            continue;
+        }
+        let formatted: String = if line.chars().count() > MAX_LINE_CHARS {
+            let head: String = line.chars().take(MAX_LINE_CHARS).collect();
+            format!("{head}… [line truncated]")
+        } else {
+            line.to_string()
+        };
+        if total_bytes + formatted.len() + 1 > byte_cap && !kept.is_empty() {
+            truncated_reason = Some(format!("output capped at {byte_cap} bytes"));
+            break;
+        }
+        total_bytes += formatted.len() + 1;
+        kept.push(formatted);
+    }
+
+    let shown = kept.len();
+    let mut out = kept.join("\n");
+    if let Some(reason) = truncated_reason {
+        out.push_str(&format!("\n... ({reason}; narrow with `path` or `glob`)"));
+    } else {
+        out.push_str(&format!("\nTotal matches: {shown}"));
+    }
+    let _ = total_lines;
+    out
+}
+
+fn run_ripgrep(
+    base_dir: &Path,
+    query: &str,
+    glob_filter: Option<&str>,
+    limit: usize,
+) -> io::Result<String> {
     let mut cmd = Command::new("rg");
     #[cfg(windows)]
     {
@@ -262,31 +330,26 @@ fn run_ripgrep(base_dir: &Path, query: &str, limit: usize) -> io::Result<String>
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    let per_file_cap = limit.min(25);
+    cmd.arg("--line-number")
+        .arg("--no-heading")
+        .arg("--color=never")
+        .arg("--max-columns=300")
+        .arg("--max-columns-preview")
+        .arg("--max-count")
+        .arg(format!("{per_file_cap}"));
+    if let Some(g) = glob_filter {
+        cmd.arg("--glob").arg(g);
+    }
     if base_dir.is_file() {
         let parent = base_dir.parent().unwrap_or_else(|| Path::new("."));
         let file_name = base_dir
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(".");
-        cmd.current_dir(parent)
-            .arg("--line-number")
-            .arg("--no-heading")
-            .arg("--color=never")
-            .arg("--max-count")
-            .arg(format!("{limit}"))
-            .arg("-e")
-            .arg(query)
-            .arg(file_name);
+        cmd.current_dir(parent).arg("-e").arg(query).arg(file_name);
     } else {
-        cmd.current_dir(base_dir)
-            .arg("--line-number")
-            .arg("--no-heading")
-            .arg("--color=never")
-            .arg("--max-count")
-            .arg(format!("{limit}"))
-            .arg("-e")
-            .arg(query)
-            .arg(".");
+        cmd.current_dir(base_dir).arg("-e").arg(query).arg(".");
     }
 
     let output = cmd.output()?;
@@ -336,6 +399,7 @@ fn walk_and_grep(
     root: &Path,
     dir: &Path,
     query: &str,
+    glob_matcher: Option<&GlobMatcher>,
     limit: usize,
     results: &mut Vec<String>,
 ) -> io::Result<()> {
@@ -373,8 +437,19 @@ fn walk_and_grep(
         }
 
         if file_type.is_dir() {
-            let _ = walk_and_grep(root, &p, query, limit, results);
+            let _ = walk_and_grep(root, &p, query, glob_matcher, limit, results);
         } else if file_type.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if let Some(m) = glob_matcher
+                && !m.is_match(&rel)
+                && !m.is_match(name.as_ref())
+            {
+                continue;
+            }
             let meta = match entry.metadata() {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -386,12 +461,6 @@ fn walk_and_grep(
                 Ok(c) => c,
                 Err(_) => continue,
             };
-
-            let rel = p
-                .strip_prefix(root)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
 
             for (idx, line) in content.lines().enumerate() {
                 if line.contains(query) {

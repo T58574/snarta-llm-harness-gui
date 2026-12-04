@@ -352,3 +352,19 @@ fn tool_loop_guard_detects_alternating_and_error_loops() {
     let blocked = err_guard.allow_call("edit_file", "next", 20).unwrap_err();
     assert!(blocked.contains("failed"), "blocked: {blocked}");
 }
+
+#[test]
+fn caps_grep_output_lines_and_long_minified_lines() {
+    let long_line = format!("bundle.min.js:1:{}", "x".repeat(600));
+    let raw = (0..120)
+        .map(|i| format!("src/f{i}.rs:{i}:let x = {i};"))
+        .chain(std::iter::once(long_line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let capped = crate::tools::search_local::cap_grep_output(&raw, 10, 8192);
+    assert!(capped.contains("showing first 10 matches"), "capped: {capped}");
+
+    let long_only = format!("bundle.min.js:1:{}", "y".repeat(600));
+    let capped_line = crate::tools::search_local::cap_grep_output(&long_only, 10, 8192);
+    assert!(capped_line.contains("[line truncated]"), "capped_line: {capped_line}");
+}

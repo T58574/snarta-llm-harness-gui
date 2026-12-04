@@ -160,9 +160,12 @@ pub fn build_system_prompt(
         - All file and shell tools (`read_file`, `write_file`, `edit_file`, `glob_files`, `grep_files`, `list_files`, `exec`) operate directly on the local machine from `cwd` (or accept any full Windows path like `C:\\...`). Use `change_dir` to switch `cwd` if needed.\n\
         - Inspect files with dedicated tools:\n\
           * `glob_files` — glob file search (e.g. `**/*.rs`), returns paths, line counts, sizes.\n\
-          * `grep_files` — fast text search via ripgrep.\n\
-          * `read_file` — read specific lines.\n\
-        - Modifying existing files (patching): ALWAYS inspect the relevant lines first using `grep_files` / `read_file` (you do NOT see previous `write_file` contents in history), then apply targeted patches with `edit_file` (supports single `old_text`/`new_text` or an `edits` array for multiple patches). Never rewrite an entire existing file with `write_file` unless the user explicitly asks for a full rewrite.\n\
+          * `grep_files` — fast text search via ripgrep (supports optional `glob` filter like `*.rs`).\n\
+          * `read_file` — read specific line ranges (`start_line`/`end_line`) to conserve context.\n\
+        - Coding workflow:\n\
+          * Locate targets with `glob_files`/`grep_files`, then inspect only the needed lines with `read_file`.\n\
+          * Modifying existing files: ALWAYS apply targeted patches with `edit_file` (use the `edits` array to batch multiple patches in one file). Never rewrite an entire existing file with `write_file` unless asked. If `edit_file` reports `NOT_FOUND`, use its `Closest lines` snippet to fix `old_text` directly.\n\
+          * Verification: after editing code, run the relevant compiler/linter/test command via `exec` (e.g. `cargo check`, `cargo test`, `pytest`) and fix errors before finishing.\n\
         - On Windows `exec` runs directly inside native PowerShell (`powershell.exe`). Do not wrap commands with `powershell -Command ...`; use `;` instead of `&&`.",
         now_str,
         cwd.display()

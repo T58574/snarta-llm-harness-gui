@@ -137,6 +137,9 @@ fn run_sse_stream(
     let mut server_gen_tps: Option<f64> = None;
     let mut prompt_tokens: Option<u32> = None;
     let mut completion_tokens: Option<u32> = None;
+    let mut last_rep_check_content = 0usize;
+    let mut last_rep_check_reasoning = 0usize;
+    let mut repetition_stopped = false;
 
     for line_res in reader.lines() {
         if cancel.load(Ordering::SeqCst) {
@@ -188,11 +191,25 @@ fn run_sse_stream(
                 if !clean_r.is_empty() {
                     full_reasoning.push_str(&clean_r);
                     let _ = tx.send(StreamEvent::ReasoningDelta(clean_r));
+                    if full_reasoning.len().saturating_sub(last_rep_check_reasoning) >= 160 {
+                        last_rep_check_reasoning = full_reasoning.len();
+                        if detect_stream_repetition(&full_reasoning) {
+                            repetition_stopped = true;
+                            break;
+                        }
+                    }
                 }
             }
             if let Some(c_delta) = choice.delta.content.filter(|s| !s.is_empty()) {
                 full_content.push_str(&c_delta);
                 let _ = tx.send(StreamEvent::ContentDelta(c_delta));
+                if full_content.len().saturating_sub(last_rep_check_content) >= 160 {
+                    last_rep_check_content = full_content.len();
+                    if detect_stream_repetition(&full_content) {
+                        repetition_stopped = true;
+                        break;
+                    }
+                }
             }
             if let Some(tcs) = choice.delta.tool_calls {
                 for tc in tcs {
@@ -215,6 +232,9 @@ fn run_sse_stream(
                 let _ = tx.send(StreamEvent::ToolCallProgress(tool_calls.clone()));
             }
         }
+        if repetition_stopped {
+            break;
+        }
     }
 
     let gen_tps = server_gen_tps
@@ -225,6 +245,23 @@ fn run_sse_stream(
         extract_fallback_reasoning(&mut full_content, &mut full_reasoning);
     }
     full_content = strip_raw_thought_markers(&full_content);
+
+    // Fallback for Qwen-family models emitting `<tool_call>{...}</tool_call>` in plain content
+    // when llama-server's Jinja tool parser did not intercept them.
+    if tool_calls.is_empty() && full_content.contains("<tool_call>") {
+        let extracted = extract_xml_tool_calls(&mut full_content);
+        if !extracted.is_empty() {
+            tool_calls = extracted;
+        }
+    }
+
+    if repetition_stopped {
+        if !full_content.is_empty() {
+            full_content.push_str("\n\n[Stopped: repetition loop detected in model output]");
+        } else {
+            full_reasoning.push_str("\n\n[Stopped: repetition loop detected in model reasoning]");
+        }
+    }
 
     let _ = tx.send(StreamEvent::Done {
         content: full_content,
@@ -510,6 +547,96 @@ fn extract_fallback_reasoning(content: &mut String, reasoning: &mut String) {
     }
 }
 
+/// Detects degenerate repetition loops at the tail of a live token stream
+/// (e.g., the same 24..160-byte phrase repeating 5+ consecutive times).
+pub fn detect_stream_repetition(text: &str) -> bool {
+    const MIN_LEN: usize = 200;
+    const MIN_PERIOD: usize = 24;
+    const MAX_PERIOD: usize = 160;
+    const MIN_REPEATS: usize = 5;
+
+    let bytes = text.as_bytes();
+    if bytes.len() < MIN_LEN {
+        return false;
+    }
+
+    let max_p = MAX_PERIOD.min(bytes.len() / MIN_REPEATS);
+    for period in MIN_PERIOD..=max_p {
+        let tail_start = bytes.len() - period;
+        let pat = &bytes[tail_start..];
+        // Ignore whitespace-only or single-character padding (like "--------")
+        if pat.iter().all(|b| b.is_ascii_whitespace()) {
+            continue;
+        }
+        let first_non_ws = pat.iter().copied().find(|b| !b.is_ascii_whitespace());
+        if let Some(ch) = first_non_ws
+            && pat.iter().all(|&b| b == ch || b.is_ascii_whitespace())
+        {
+            continue;
+        }
+
+        let mut repeats = 1usize;
+        let mut cursor = tail_start;
+        while cursor >= period && &bytes[cursor - period..cursor] == pat {
+            repeats += 1;
+            cursor -= period;
+            if repeats >= MIN_REPEATS {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Extracts Qwen-style `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` blocks
+/// from plain assistant text if the server's chat template parser missed them.
+pub fn extract_xml_tool_calls(content: &mut String) -> Vec<ToolCallItem> {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+
+    let mut calls = Vec::new();
+    let mut cleaned = String::with_capacity(content.len());
+    let mut rest = content.as_str();
+
+    while let Some(start) = rest.find(OPEN) {
+        cleaned.push_str(&rest[..start]);
+        let after_open = &rest[start + OPEN.len()..];
+        let Some(end) = after_open.find(CLOSE) else {
+            // Unclosed tag: keep remaining text intact
+            cleaned.push_str(&rest[start..]);
+            rest = "";
+            break;
+        };
+        let inner = after_open[..end].trim();
+        if let Ok(val) = serde_json::from_str::<Value>(inner)
+            && let Some(name) = val.get("name").and_then(|v| v.as_str())
+            && !name.trim().is_empty()
+        {
+            let args_str = match val.get("arguments") {
+                Some(Value::String(s)) => s.clone(),
+                Some(other) => other.to_string(),
+                None => "{}".to_string(),
+            };
+            let idx = calls.len();
+            calls.push(ToolCallItem {
+                id: format!("xml_call_{idx}_{name}"),
+                name: name.trim().to_string(),
+                arguments: args_str,
+            });
+        } else {
+            // Not valid JSON tool call — keep original block untouched
+            cleaned.push_str(&rest[start..start + OPEN.len() + end + CLOSE.len()]);
+        }
+        rest = &after_open[end + CLOSE.len()..];
+    }
+    cleaned.push_str(rest);
+
+    if !calls.is_empty() {
+        *content = cleaned.trim().to_string();
+    }
+    calls
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +720,36 @@ mod tests {
         let sanitized = sanitize_generated_title(long).unwrap();
         assert!(sanitized.ends_with("..."));
         assert!(sanitized.chars().count() <= 48);
+    }
+
+    #[test]
+    fn detects_stream_repetition_without_false_positives() {
+        let normal = "fn alpha() { println!(\"one\"); }\nfn beta() { println!(\"two\"); }\n".repeat(3);
+        assert!(!detect_stream_repetition(&normal));
+
+        let separator = "-".repeat(400);
+        assert!(!detect_stream_repetition(&separator));
+
+        let looped = format!(
+            "Thinking about the fix...\n{}",
+            "I should check the file again before editing.\n".repeat(6)
+        );
+        assert!(detect_stream_repetition(&looped));
+    }
+
+    #[test]
+    fn extracts_qwen_xml_tool_calls_from_content() {
+        let mut content = concat!(
+            "Let me read the file.\n",
+            "<tool_call>\n",
+            r#"{"name": "read_file", "arguments": {"path": "src/main.rs", "start_line": 1}}"#,
+            "\n</tool_call>\n",
+        )
+        .to_string();
+        let calls = extract_xml_tool_calls(&mut content);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        assert!(calls[0].arguments.contains("src/main.rs"));
+        assert_eq!(content, "Let me read the file.");
     }
 }

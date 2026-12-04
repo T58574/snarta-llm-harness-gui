@@ -27,7 +27,7 @@ pub fn tool_definitions_json() -> Value {
       {"type":"function","function":{"name":"edit_file","description":"Patch an existing file on the user's local filesystem by replacing unique old_text with new_text (or pass an edits array of {old_text, new_text} pairs to apply multiple patches in one call). ALWAYS prefer edit_file over write_file when modifying existing files; read the target lines with read_file/grep_files first.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["old_text","new_text"]}}},"required":["path"]}}},
       {"type":"function","function":{"name":"read_file","description":"Read a text file from the user's local filesystem with pagination and ledger tracking.","parameters":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"byte_offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
       {"type":"function","function":{"name":"glob_files","description":"Search files by glob pattern returning paths, line counts, and file sizes. Use to locate files instead of shell.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}}},
-      {"type":"function","function":{"name":"grep_files","description":"Fast regex/substring search through file contents (ripgrep with fallback). Use to locate definitions, types, and code snippets instead of grep in exec.","parameters":{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query"]}}},
+      {"type":"function","function":{"name":"grep_files","description":"Fast regex/substring search through file contents (ripgrep with fallback). Use optional `glob` (e.g. \"*.rs\") and `path` to narrow results.","parameters":{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"},"glob":{"type":"string"}},"required":["query"]}}},
       {"type":"function","function":{"name":"list_files","description":"List files in directory on the local filesystem (defaults to current working directory, or specified path).","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":[]}}},
       {"type":"function","function":{"name":"change_dir","description":"Change current working directory (cwd) on the local filesystem.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
       {"type":"function","function":{"name":"view_image","description":"Inspect an image file (PNG, JPG, WEBP, BMP, GIF) from the local filesystem.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},
@@ -452,7 +452,8 @@ fn run_tool(
         "grep_files" => {
             let query = args["query"].as_str().unwrap_or("");
             let sub = args["path"].as_str();
-            harness_grep(cwd, life_dir, query, sub, 100)
+            let glob = args["glob"].as_str();
+            harness_grep(cwd, life_dir, query, sub, glob, 80, max_read_bytes)
         }
         "view_image" => {
             let rel = args["path"].as_str().unwrap_or("").trim();
