@@ -499,11 +499,19 @@ fn run_tool(
                 }
             }
             items.sort();
-            Ok(if items.is_empty() {
-                "(empty)".into()
+            const MAX_LIST_ENTRIES: usize = 120;
+            if items.is_empty() {
+                Ok("(empty)".into())
+            } else if items.len() > MAX_LIST_ENTRIES {
+                let total = items.len();
+                items.truncate(MAX_LIST_ENTRIES);
+                items.push(format!(
+                    "... (showing first {MAX_LIST_ENTRIES} of {total} entries; use glob_files to filter)"
+                ));
+                Ok(items.join("\n"))
             } else {
-                items.join("\n")
-            })
+                Ok(items.join("\n"))
+            }
         }
         "delete_file" => {
             let p = args["path"].as_str().unwrap_or("");

@@ -368,3 +368,40 @@ fn caps_grep_output_lines_and_long_minified_lines() {
     let capped_line = crate::tools::search_local::cap_grep_output(&long_only, 10, 8192);
     assert!(capped_line.contains("[line truncated]"), "capped_line: {capped_line}");
 }
+
+#[test]
+fn read_file_auto_paginates_large_files_without_error() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("snarta_autopage_{nanos}"));
+    let work = base.join("work");
+    let life = base.join("life");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&life).unwrap();
+
+    let big_file = (1..=300)
+        .map(|i| format!("pub fn func_{i}() -> usize {{ {i} }}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(work.join("big.rs"), &big_file).unwrap();
+
+    let out = execute_tool_call(
+        &work,
+        &life,
+        &ToolCallItem {
+            id: "r1".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"big.rs"}"#.into(),
+        },
+        1500,
+    )
+    .output;
+
+    assert!(!out.contains("FILE_TOO_LARGE"), "out: {out}");
+    assert!(out.contains("1 | pub fn func_1()"), "out: {out}");
+    assert!(out.contains("Use start_line="), "out: {out}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

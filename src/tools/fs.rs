@@ -110,14 +110,6 @@ pub fn harness_read_file(
     let meta = fs::metadata(&target)?;
     let total_len = meta.len();
     let hard_read_cap = max_bytes.saturating_mul(8).max(8 * 1024 * 1024);
-    if total_len > max_bytes && opts.start_line.is_none() && opts.byte_offset.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "FILE_TOO_LARGE: file is {total_len} bytes (limit: {max_bytes} bytes). Use start_line/end_line or byte_offset pagination."
-            ),
-        ));
-    }
     if total_len > hard_read_cap && opts.byte_offset.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -189,20 +181,33 @@ pub fn harness_read_file(
     let width = format!("{}", line_offset + slice_lines.len()).len().max(3);
 
     let max_out_bytes = (max_bytes as usize).max(1024);
+    let mut last_line_shown = line_offset;
+    let mut capped_by_bytes = false;
     for (idx, line) in slice_lines.iter().enumerate() {
         let line_num = line_offset + idx + 1;
         let formatted = format!("{line_num:>width$} | {line}\n");
         if out.len() + formatted.len() > max_out_bytes && !out.is_empty() {
-            out.push_str(&format!(
-                "... [output capped at {max_out_bytes} bytes; use start_line/end_line to read further]\n"
-            ));
+            capped_by_bytes = true;
             break;
         }
         out.push_str(&formatted);
+        last_line_shown = line_num;
         count += 1;
         if count >= limit {
             break;
         }
+    }
+
+    if capped_by_bytes && opts.byte_offset.is_none() {
+        let next_start = last_line_shown + 1;
+        let next_end = (last_line_shown + 200).min(total_lines);
+        out.push_str(&format!(
+            "... [showing lines {start}-{last_line_shown} of {total_lines} ({total_len} bytes). Use start_line={next_start}, end_line={next_end} or grep_files to inspect further.]\n"
+        ));
+    } else if capped_by_bytes {
+        out.push_str(&format!(
+            "... [output capped at {max_out_bytes} bytes; use byte_offset to read further]\n"
+        ));
     }
 
     if out.is_empty() && total_lines == 0 {
