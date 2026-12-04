@@ -299,3 +299,56 @@ fn edit_file_handles_blank_lines_and_batch_edits() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn strips_ansi_and_preserves_head_and_tail_on_byte_truncation() {
+    let raw = "\x1b[31merror[E0425]\x1b[0m: cannot find value `x`\n\x1b]8;;https://example.com\x07link\x1b]8;;\x07";
+    let clean = crate::tools::shell::strip_ansi_codes(raw);
+    assert_eq!(clean, "error[E0425]: cannot find value `x`\nlink");
+
+    // Long single-block output (< 120 lines, > max_bytes) must preserve both start and final error
+    let middle = "A".repeat(4000);
+    let long = format!("HEAD_MARKER\n{middle}\nFINAL_COMPILER_ERROR");
+    let truncated = crate::tools::shell::truncate_head_tail(&long, 400);
+    assert!(truncated.contains("HEAD_MARKER"), "truncated: {truncated}");
+    assert!(truncated.contains("FINAL_COMPILER_ERROR"), "truncated: {truncated}");
+    assert!(truncated.contains("omitted"), "truncated: {truncated}");
+}
+
+#[test]
+fn edit_diff_and_context_snippet_helpers_work() {
+    let before = "line1\nline2\nlet x = 1;\nline4\nline5\n";
+    let after = "line1\nline2\nlet x = 2;\nline4\nline5\n";
+    let diff = crate::tools::fs::format_compact_diff(before, after);
+    assert!(diff.contains("-let x = 1;"), "diff: {diff}");
+    assert!(diff.contains("+let x = 2;"), "diff: {diff}");
+    assert!(diff.contains("@@ "), "diff: {diff}");
+
+    let snippet = crate::tools::fs::find_best_context_snippet(before, "let x = 999;")
+        .expect("should locate closest line");
+    assert!(snippet.contains("3 | let x = 1;"), "snippet: {snippet}");
+}
+
+#[test]
+fn tool_loop_guard_detects_alternating_and_error_loops() {
+    let mut guard = ToolLoopGuard::default();
+    // Ping-pong A, B, A, B, A, B should trigger on the 6th call
+    assert!(guard.allow_call("read_file", r#"{"path":"a.rs"}"#, 20).is_ok());
+    assert!(guard.allow_call("edit_file", r#"{"path":"a.rs"}"#, 20).is_ok());
+    assert!(guard.allow_call("read_file", r#"{"path":"a.rs"}"#, 20).is_ok());
+    assert!(guard.allow_call("edit_file", r#"{"path":"a.rs"}"#, 20).is_ok());
+    assert!(guard.allow_call("read_file", r#"{"path":"a.rs"}"#, 20).is_ok());
+    let err = guard
+        .allow_call("edit_file", r#"{"path":"a.rs"}"#, 20)
+        .unwrap_err();
+    assert!(err.contains("Alternating tool loop"), "err: {err}");
+
+    // Consecutive errors on the same tool
+    let mut err_guard = ToolLoopGuard::default();
+    for i in 0..MAX_CONSECUTIVE_TOOL_ERRORS {
+        assert!(err_guard.allow_call("edit_file", &format!("{i}"), 20).is_ok());
+        err_guard.record_outcome("edit_file", true);
+    }
+    let blocked = err_guard.allow_call("edit_file", "next", 20).unwrap_err();
+    assert!(blocked.contains("failed"), "blocked: {blocked}");
+}

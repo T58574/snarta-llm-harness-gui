@@ -48,6 +48,39 @@ pub fn tool_definitions_json() -> Value {
     serde_json::from_str(JSON_STR).unwrap_or(Value::Array(Vec::new()))
 }
 
+/// Returns the active tool schemas filtered by currently configured capabilities
+/// (hiding unconfigured web/Firecrawl tools to save context tokens for local models).
+pub fn active_tool_definitions_json() -> Value {
+    let has_web_search = get_tavily_api_key().is_some()
+        || get_parallel_api_key().is_some()
+        || get_exa_api_key().is_some();
+    let has_firecrawl = get_firecrawl_api_key().is_some();
+    filter_tool_definitions(tool_definitions_json(), has_web_search, has_firecrawl)
+}
+
+pub fn filter_tool_definitions(
+    defs: Value,
+    include_web_search: bool,
+    include_firecrawl: bool,
+) -> Value {
+    let Some(arr) = defs.as_array() else {
+        return defs;
+    };
+    let filtered: Vec<Value> = arr
+        .iter()
+        .filter(|item| {
+            let name = item["function"]["name"].as_str().unwrap_or("");
+            match name {
+                "web_search" => include_web_search,
+                "alexandria_search" | "alexandria_scrape" => include_firecrawl,
+                _ => true,
+            }
+        })
+        .cloned()
+        .collect();
+    Value::Array(filtered)
+}
+
 /// Format compact, human-readable label for a tool call execution chip.
 pub fn format_tool_summary(name: &str, args_json: &str) -> String {
     let args: Value = parse_or_repair_tool_args(args_json).unwrap_or_else(|_| json!({}));
@@ -224,6 +257,70 @@ fn escape_newlines_in_json_strings(s: &str) -> String {
     out
 }
 
+/// Coerces string-encoded scalars/containers produced by local models into their expected JSON types
+/// (e.g. `"42"` -> `42`, `"true"` -> `true`, JSON-encoded array/object strings -> native array/object).
+pub fn coerce_tool_args(mut args: Value) -> Value {
+    let Some(obj) = args.as_object_mut() else {
+        return args;
+    };
+
+    const INT_KEYS: &[&str] = &["start_line", "end_line", "byte_offset", "limit", "cursor", "id"];
+    const BOOL_KEYS: &[&str] = &["append", "allow_free_text"];
+    const ARRAY_KEYS: &[&str] = &["edits", "options"];
+    const OBJECT_KEYS: &[&str] = &["options"];
+
+    for key in INT_KEYS {
+        if let Some(val) = obj.get_mut(*key)
+            && let Some(s) = val.as_str()
+            && let Ok(n) = s.trim().parse::<u64>()
+        {
+            *val = json!(n);
+        }
+    }
+
+    for key in BOOL_KEYS {
+        if let Some(val) = obj.get_mut(*key)
+            && let Some(s) = val.as_str()
+        {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" => *val = Value::Bool(true),
+                "false" | "0" | "no" => *val = Value::Bool(false),
+                _ => {}
+            }
+        }
+    }
+
+    for key in ARRAY_KEYS {
+        if let Some(val) = obj.get_mut(*key)
+            && let Some(s) = val.as_str()
+        {
+            let t = s.trim();
+            if t.starts_with('[')
+                && let Ok(parsed @ Value::Array(_)) = serde_json::from_str::<Value>(t)
+            {
+                *val = parsed;
+            } else if *key == "options" && !t.is_empty() && !t.starts_with('{') {
+                *val = Value::Array(vec![Value::String(t.to_string())]);
+            }
+        }
+    }
+
+    for key in OBJECT_KEYS {
+        if let Some(val) = obj.get_mut(*key)
+            && let Some(s) = val.as_str()
+        {
+            let t = s.trim();
+            if t.starts_with('{')
+                && let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(t)
+            {
+                *val = parsed;
+            }
+        }
+    }
+
+    args
+}
+
 fn run_tool(
     cwd: &Path,
     life_dir: &Path,
@@ -232,6 +329,7 @@ fn run_tool(
     out_meta: &mut ToolOutcome,
 ) -> io::Result<String> {
     let args: Value = parse_or_repair_tool_args(&call.arguments)
+        .map(coerce_tool_args)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
 
     // Enforce Plan Mode guard: prevent mutations in read-only planning mode
@@ -583,5 +681,40 @@ mod tests {
             format_tool_summary("write_file", r#"{"path":"test.txt","append":true}"#),
             "append: test.txt"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn filters_unconfigured_web_and_firecrawl_tools() {
+        let all = tool_definitions_json();
+        let all_len = all.as_array().unwrap().len();
+        let filtered = filter_tool_definitions(all.clone(), false, false);
+        let names: Vec<&str> = filtered
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["function"]["name"].as_str())
+            .collect();
+        assert_eq!(names.len(), all_len - 3);
+        assert!(!names.contains(&"web_search"));
+        assert!(!names.contains(&"alexandria_search"));
+        assert!(!names.contains(&"alexandria_scrape"));
+    }
+
+    #[core::prelude::v1::test]
+    fn coerces_string_typed_tool_arguments() {
+        let raw = json!({
+            "start_line": "15",
+            "limit": "100",
+            "append": "true",
+            "edits": "[{\"old_text\":\"a\",\"new_text\":\"b\"}]",
+            "options": "single choice"
+        });
+        let coerced = coerce_tool_args(raw);
+        assert_eq!(coerced["start_line"].as_u64(), Some(15));
+        assert_eq!(coerced["limit"].as_u64(), Some(100));
+        assert_eq!(coerced["append"].as_bool(), Some(true));
+        assert!(coerced["edits"].is_array());
+        assert_eq!(coerced["edits"].as_array().unwrap().len(), 1);
+        assert_eq!(coerced["options"], json!(["single choice"]));
     }
 }

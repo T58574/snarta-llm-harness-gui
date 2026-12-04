@@ -419,6 +419,7 @@ impl AppState {
             life_dir: self.paths.life_dir(),
             max_read_file_bytes: self.cfg.limits.max_read_file_bytes,
             max_tool_steps: self.cfg.limits.max_tool_steps,
+            max_ctx_tokens: self.vram.active_ctx,
         };
         let stream = crate::chat::engine::spawn_agent_turn(agent_config, messages);
 

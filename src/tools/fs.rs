@@ -1,20 +1,37 @@
 use crate::tools::security::{is_protected_path, resolve_inside_life, resolve_user_path};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
-/// Ledger for tracking files read during the current agent session.
-/// Enforces the read-before-edit pattern to prevent blind hallucinated edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileFingerprint {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileFingerprint {
+    fn from_path(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+/// Ledger for tracking files read during the current agent session along with
+/// their last-observed size/mtime to detect external modifications before editing.
 pub struct ReadLedger {
-    read_paths: Mutex<HashSet<PathBuf>>,
+    read_paths: Mutex<HashMap<PathBuf, Option<FileFingerprint>>>,
 }
 
 impl Default for ReadLedger {
     fn default() -> Self {
         Self {
-            read_paths: Mutex::new(HashSet::new()),
+            read_paths: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -27,17 +44,32 @@ impl ReadLedger {
 
     pub fn record_read(&self, path: &Path) {
         let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if let Ok(mut set) = self.read_paths.lock() {
-            set.insert(canon);
+        let fp = FileFingerprint::from_path(&canon);
+        if let Ok(mut map) = self.read_paths.lock() {
+            map.insert(canon, fp);
         }
     }
 
     pub fn has_read(&self, path: &Path) -> bool {
         let cand = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if let Ok(set) = self.read_paths.lock() {
-            set.contains(&cand)
+        if let Ok(map) = self.read_paths.lock() {
+            map.contains_key(&cand)
         } else {
             false
+        }
+    }
+
+    /// Returns true if the file was previously read and has since changed on disk.
+    pub fn is_stale(&self, path: &Path) -> bool {
+        let cand = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let recorded = self
+            .read_paths
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&cand).copied().flatten());
+        match (recorded, FileFingerprint::from_path(&cand)) {
+            (Some(old_fp), Some(cur_fp)) => old_fp != cur_fp,
+            _ => false,
         }
     }
 }
@@ -257,8 +289,16 @@ pub fn harness_edit_file(
         ));
     }
 
-    // Ledger check
+    // Ledger & freshness check
     let has_read = ReadLedger::global().has_read(&target);
+    let is_stale = ReadLedger::global().is_stale(&target);
+    let ledger_notice = if !has_read {
+        " [Warning: file was edited without prior read in this session]"
+    } else if is_stale {
+        " [Warning: file changed on disk since last read_file]"
+    } else {
+        ""
+    };
     let file_content = fs::read_to_string(&target)?;
 
     // 1. Check exact occurrences
@@ -274,15 +314,11 @@ pub fn harness_edit_file(
             if file_content.contains("\r\n") {
                 updated = updated.replace('\n', "\r\n");
             }
+            let diff = format_compact_diff(&file_content, &updated);
             fs::write(&target, updated)?;
             ReadLedger::global().record_read(&target);
-            let ledger_notice = if !has_read {
-                " [Warning: file was edited without prior read in this session]"
-            } else {
-                ""
-            };
             return Ok(format!(
-                "File edited successfully (normalized line endings): {}{ledger_notice}",
+                "File edited successfully (normalized line endings): {}{ledger_notice}{diff}",
                 target.display()
             ));
         }
@@ -358,15 +394,11 @@ pub fn harness_edit_file(
                 if file_content.ends_with(le) {
                     updated.push_str(le);
                 }
+                let diff = format_compact_diff(&file_content, &updated);
                 fs::write(&target, updated)?;
                 ReadLedger::global().record_read(&target);
-                let ledger_notice = if !has_read {
-                    " [Warning: file was edited without prior read in this session]"
-                } else {
-                    ""
-                };
                 return Ok(format!(
-                    "File edited successfully (normalized indentation lines {}-{}): {}{ledger_notice}",
+                    "File edited successfully (normalized indentation lines {}-{}): {}{ledger_notice}{diff}",
                     start_line + 1,
                     end_line,
                     target.display()
@@ -383,16 +415,19 @@ pub fn harness_edit_file(
             }
         }
 
-        // Attempt fuzzy diagnosis (normalized whitespace and line endings)
+        // Attempt fuzzy diagnosis with numbered context snippet so the model can fix old_text
+        // without spending an extra read_file step.
         let norm_file = normalize_whitespace(&file_content);
         let norm_old = normalize_whitespace(old_text);
-        let fuzzy_hint = if norm_file.contains(&norm_old) {
-            "\nHint: match found with whitespace/newline normalization. Check exact indentation and line endings."
-        } else if let Some(similar_line) = find_best_line_match(&file_content, old_text) {
-            &format!("\nHint: similar line in file:\n  \"{similar_line}\"")
-        } else {
-            ""
-        };
+        let mut fuzzy_hint = String::new();
+        if norm_file.contains(&norm_old) {
+            fuzzy_hint.push_str(
+                "\nHint: match found with whitespace/newline normalization. Check exact indentation and line endings.",
+            );
+        }
+        if let Some(snippet) = find_best_context_snippet(&file_content, old_text) {
+            fuzzy_hint.push_str(&format!("\nClosest lines in file:\n{snippet}"));
+        }
 
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -416,17 +451,12 @@ pub fn harness_edit_file(
 
     // Single exact match -> replace
     let updated = file_content.replacen(old_text, new_text, 1);
+    let diff = format_compact_diff(&file_content, &updated);
     fs::write(&target, updated)?;
     ReadLedger::global().record_read(&target);
 
-    let ledger_notice = if !has_read {
-        " [Warning: file was edited without prior read in this session]"
-    } else {
-        ""
-    };
-
     Ok(format!(
-        "File edited successfully: {}{ledger_notice}",
+        "File edited successfully: {}{ledger_notice}{diff}",
         target.display()
     ))
 }
@@ -519,13 +549,138 @@ fn normalize_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn find_best_line_match<'a>(content: &'a str, target: &str) -> Option<&'a str> {
-    let target_clean = target.trim();
-    let target_first = target_clean.lines().next()?.trim();
-    if target_first.is_empty() {
+/// Builds a compact unified-style diff of the changed region with 2 lines of surrounding context
+/// (capped at 32 diff lines to stay token-efficient for local models).
+pub fn format_compact_diff(before: &str, after: &str) -> String {
+    let old_lines: Vec<&str> = before.lines().collect();
+    let new_lines: Vec<&str> = after.lines().collect();
+
+    let mut prefix = 0usize;
+    let min_len = old_lines.len().min(new_lines.len());
+    while prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix < (old_lines.len() - prefix)
+        && suffix < (new_lines.len() - prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_end = old_lines.len() - suffix;
+    let new_end = new_lines.len() - suffix;
+    if prefix == old_end && prefix == new_end {
+        return String::new();
+    }
+
+    let ctx_before_start = prefix.saturating_sub(2);
+    let ctx_after_end_new = (new_end + 2).min(new_lines.len());
+
+    let mut diff_lines = Vec::new();
+    diff_lines.push(format!(
+        "@@ -{},{} +{},{} @@",
+        ctx_before_start + 1,
+        old_end.saturating_sub(ctx_before_start) + (ctx_after_end_new - new_end),
+        ctx_before_start + 1,
+        ctx_after_end_new.saturating_sub(ctx_before_start)
+    ));
+    for line in &old_lines[ctx_before_start..prefix] {
+        diff_lines.push(format!(" {line}"));
+    }
+    for line in &old_lines[prefix..old_end] {
+        diff_lines.push(format!("-{line}"));
+    }
+    for line in &new_lines[prefix..new_end] {
+        diff_lines.push(format!("+{line}"));
+    }
+    for line in &new_lines[new_end..ctx_after_end_new] {
+        diff_lines.push(format!(" {line}"));
+    }
+
+    const MAX_DIFF_LINES: usize = 32;
+    if diff_lines.len() > MAX_DIFF_LINES {
+        let omitted = diff_lines.len() - MAX_DIFF_LINES;
+        diff_lines.truncate(MAX_DIFF_LINES);
+        diff_lines.push(format!("... ({omitted} more diff lines omitted)"));
+    }
+
+    format!("\n```diff\n{}\n```", diff_lines.join("\n"))
+}
+
+/// Finds the best matching window in `content` for `target` and formats a numbered
+/// snippet around it so the model can immediately see exact indentation and wording.
+pub fn find_best_context_snippet(content: &str, target: &str) -> Option<String> {
+    let file_lines: Vec<&str> = content.lines().collect();
+    if file_lines.is_empty() {
         return None;
     }
-    content.lines().map(str::trim).find(|line| {
-        !line.is_empty() && (line.contains(target_first) || target_first.contains(line))
-    })
+    let query_lines: Vec<&str> = target
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if query_lines.is_empty() {
+        return None;
+    }
+
+    let anchor = query_lines[0];
+    let anchor_tokens: Vec<&str> = anchor
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 2)
+        .collect();
+
+    let mut best_idx: Option<usize> = None;
+    let mut best_score: usize = 0;
+
+    for (idx, line) in file_lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut score = 0usize;
+        if trimmed == anchor {
+            score += 100;
+        } else if trimmed.contains(anchor) || anchor.contains(trimmed) {
+            score += 50;
+        } else {
+            for tok in &anchor_tokens {
+                if trimmed.contains(tok) {
+                    score += tok.len().min(8);
+                }
+            }
+        }
+        // Bonus if subsequent query lines also appear nearby
+        if score > 0 && query_lines.len() > 1 {
+            let lookahead_end = (idx + query_lines.len() + 3).min(file_lines.len());
+            for q in &query_lines[1..query_lines.len().min(4)] {
+                if file_lines[idx + 1..lookahead_end]
+                    .iter()
+                    .any(|fl| fl.trim().contains(q) || q.contains(fl.trim()))
+                {
+                    score += 20;
+                }
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_idx = Some(idx);
+        }
+    }
+
+    let center = best_idx?;
+    if best_score < 3 {
+        return None;
+    }
+
+    let start = center.saturating_sub(2);
+    let end = (center + query_lines.len().clamp(3, 8)).min(file_lines.len());
+    let width = format!("{end}").len().max(3);
+    let mut out = String::new();
+    for (offset, line) in file_lines[start..end].iter().enumerate() {
+        let line_no = start + offset + 1;
+        out.push_str(&format!("{line_no:>width$} | {line}\n"));
+    }
+    Some(out.trim_end().to_string())
 }

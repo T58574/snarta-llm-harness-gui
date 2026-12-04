@@ -1,4 +1,5 @@
 use crate::chat::client::{StreamEvent, ToolCallItem, spawn_chat_stream};
+use crate::chat::prompt::estimate_tokens;
 use crate::chat::session::{ChatTurn, ToolTrace, TurnStep};
 use crate::config::ModelSettings;
 use crate::tools::{self, ToolLoopGuard};
@@ -20,6 +21,7 @@ pub struct AgentConfig {
     pub life_dir: PathBuf,
     pub max_read_file_bytes: u64,
     pub max_tool_steps: u32,
+    pub max_ctx_tokens: u32,
 }
 
 /// Events emitted during autonomous multi-step agent reasoning and tool execution.
@@ -106,6 +108,8 @@ fn run_agent_loop(
     let mut last_gen_tps = 0.0;
     let mut last_prompt_tokens = None;
     let mut last_completion_tokens = None;
+    let mut overflow_retries: u8 = 0;
+    let mut empty_response_retries: u8 = 0;
 
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -123,6 +127,20 @@ fn run_agent_loop(
             return;
         }
 
+        // Proactive in-turn context pruning: keep recent tool outputs intact while
+        // compressing older bulky tool outputs before the KV cache fills up.
+        if config.max_ctx_tokens > 0 {
+            let est_tokens = estimate_messages_tokens(&messages)
+                .max(last_prompt_tokens.unwrap_or(0));
+            let soft_threshold = (config.max_ctx_tokens as f64 * 0.65) as u32;
+            let hard_threshold = (config.max_ctx_tokens as f64 * 0.82) as u32;
+            if est_tokens >= hard_threshold {
+                prune_old_tool_results(&mut messages, 2, 250, true);
+            } else if est_tokens >= soft_threshold {
+                prune_old_tool_results(&mut messages, 4, 600, false);
+            }
+        }
+
         let step_idx = steps.len();
         steps.push(TurnStep::default());
         let _ = tx.send(AgentEvent::StepStarted { step_idx });
@@ -130,7 +148,7 @@ fn run_agent_loop(
         let tools = if tool_guard.steps >= config.max_tool_steps {
             None
         } else {
-            Some(tools::tool_definitions_json())
+            Some(tools::active_tool_definitions_json())
         };
 
         let stream = spawn_chat_stream(
@@ -253,6 +271,16 @@ fn run_agent_loop(
         }
 
         if let Some(err) = stream_error {
+            // Emergency overflow recovery: aggressively prune old tool outputs and retry once/twice
+            // instead of aborting the whole multi-step coding turn.
+            if is_context_overflow_error(&err) && overflow_retries < 2 {
+                let reclaimed = prune_old_tool_results(&mut messages, 1, 120, true);
+                if reclaimed > 0 {
+                    overflow_retries += 1;
+                    steps.pop();
+                    continue;
+                }
+            }
             let _ = tx.send(AgentEvent::Error(err));
             return;
         }
@@ -260,6 +288,20 @@ fn run_agent_loop(
         append_reasoning(&mut accumulated_reasoning, &step_reasoning);
 
         if step_tool_calls.is_empty() {
+            // Guard against local models emitting an empty final response right after tool calls.
+            if step_content.trim().is_empty()
+                && !tool_traces.is_empty()
+                && empty_response_retries < 1
+            {
+                empty_response_retries += 1;
+                steps.pop();
+                messages.push(serde_json::json!({
+                    "role": "user",
+                    "content": "Continue and provide your final answer or the next tool call.",
+                }));
+                continue;
+            }
+
             // Model finished generation with a final response
             if !step_content.trim().is_empty() {
                 if !accumulated_content.is_empty() {
@@ -406,6 +448,7 @@ fn run_agent_loop(
                 tc,
                 config.max_read_file_bytes,
             );
+            tool_guard.record_outcome(&tc.name, out.output.starts_with("Error:"));
 
             if let Some(fact) = out.mem_added {
                 let _ = tx.send(AgentEvent::MemoryNotice(fact));
@@ -449,11 +492,20 @@ fn run_agent_loop(
                 "type": "function",
                 "function": fn_call,
             }));
+            let mut content_for_model = out.output;
+            if call_idx + 1 == step_tool_calls.len() && config.max_tool_steps >= 4 {
+                let remaining = config.max_tool_steps.saturating_sub(tool_guard.steps);
+                if remaining == 2 || remaining == 1 {
+                    content_for_model.push_str(&format!(
+                        "\n\n[System note: {remaining} tool step(s) remaining in this turn — wrap up edits and verify your work.]"
+                    ));
+                }
+            }
             results.push(serde_json::json!({
                 "role": "tool",
                 "tool_call_id": call_id,
                 "name": tc.name,
-                "content": out.output,
+                "content": content_for_model,
             }));
         }
 
@@ -465,6 +517,110 @@ fn run_agent_loop(
         messages.extend(results);
         messages.extend(extra_user_imgs);
     }
+}
+
+fn estimate_messages_tokens(messages: &[Value]) -> u32 {
+    messages
+        .iter()
+        .map(|m| {
+            let mut tok = 8u32;
+            if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
+                tok = tok.saturating_add(estimate_tokens(c));
+            } else if let Some(arr) = m.get("content").and_then(|v| v.as_array()) {
+                for part in arr {
+                    if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                        tok = tok.saturating_add(estimate_tokens(t));
+                    } else if part.get("image_url").is_some() {
+                        tok = tok.saturating_add(800);
+                    }
+                }
+            }
+            if let Some(tcs) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in tcs {
+                    if let Some(args) = tc
+                        .get("function")
+                        .and_then(|f| f.get("arguments"))
+                        .and_then(|a| a.as_str())
+                    {
+                        tok = tok.saturating_add(estimate_tokens(args));
+                    }
+                }
+            }
+            tok
+        })
+        .sum()
+}
+
+/// Replaces older bulky `role: "tool"` message bodies with compact one-line placeholders
+/// while keeping the most recent `keep_recent_tool_msgs` tool outputs untouched.
+/// Returns total bytes reclaimed.
+pub fn prune_old_tool_results(
+    messages: &mut [Value],
+    keep_recent_tool_msgs: usize,
+    min_chars_to_prune: usize,
+    prune_errors: bool,
+) -> usize {
+    let tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            (m.get("role").and_then(|r| r.as_str()) == Some("tool")).then_some(i)
+        })
+        .collect();
+
+    if tool_indices.len() <= keep_recent_tool_msgs {
+        return 0;
+    }
+
+    let cutoff = tool_indices.len() - keep_recent_tool_msgs;
+    let mut reclaimed = 0usize;
+
+    for &idx in &tool_indices[..cutoff] {
+        let Some(content) = messages[idx].get("content").and_then(|c| c.as_str()) else {
+            continue;
+        };
+        if content.len() < min_chars_to_prune || content.starts_with("[Pruned ") {
+            continue;
+        }
+        if !prune_errors && (content.starts_with("Error:") || content.starts_with("ERROR:")) {
+            continue;
+        }
+
+        let tool_name = messages[idx]
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("tool");
+        let line_count = content.lines().count();
+        let first_line: String = content
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(80)
+            .collect();
+        let placeholder = format!(
+            "[Pruned {tool_name} output ({} bytes, {line_count} lines). Preview: \"{first_line}\". Re-run if needed.]",
+            content.len()
+        );
+        if placeholder.len() < content.len() {
+            reclaimed += content.len() - placeholder.len();
+            if let Some(obj) = messages[idx].as_object_mut() {
+                obj.insert("content".to_string(), Value::String(placeholder));
+            }
+        }
+    }
+
+    reclaimed
+}
+
+pub fn is_context_overflow_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("exceed")
+        || lower.contains("context")
+        || lower.contains("n_ctx")
+        || lower.contains("too long")
+        || lower.contains("maximum context")
 }
 
 fn append_reasoning(target: &mut String, delta: &str) {
@@ -561,5 +717,36 @@ mod tests {
         assert_eq!(turn.gen_tps, Some(24.5));
         assert_eq!(turn.tokens, Some(42));
         assert_eq!(turn.tool_traces.len(), 1);
+    }
+
+    #[core::prelude::v1::test]
+    fn prunes_old_tool_results_preserving_recent_and_errors() {
+        let big = "x".repeat(1000);
+        let err_big = format!("Error: {}", "e".repeat(1000));
+        let mut msgs = vec![
+            serde_json::json!({"role": "system", "content": "sys"}),
+            serde_json::json!({"role": "tool", "name": "read_file", "content": big}),
+            serde_json::json!({"role": "tool", "name": "exec", "content": err_big}),
+            serde_json::json!({"role": "tool", "name": "grep_files", "content": big}),
+        ];
+
+        // Soft prune: keep last 1 tool message, skip errors
+        let reclaimed = prune_old_tool_results(&mut msgs, 1, 200, false);
+        assert!(reclaimed > 800);
+        assert!(msgs[1]["content"].as_str().unwrap().starts_with("[Pruned read_file"));
+        assert!(msgs[2]["content"].as_str().unwrap().starts_with("Error:"));
+        assert_eq!(msgs[3]["content"].as_str().unwrap().len(), 1000);
+
+        // Aggressive prune: also prune old errors
+        let reclaimed_hard = prune_old_tool_results(&mut msgs, 1, 200, true);
+        assert!(reclaimed_hard > 800);
+        assert!(msgs[2]["content"].as_str().unwrap().starts_with("[Pruned exec"));
+    }
+
+    #[core::prelude::v1::test]
+    fn detects_context_overflow_errors() {
+        assert!(is_context_overflow_error("request exceeds n_ctx limit"));
+        assert!(is_context_overflow_error("maximum context length reached"));
+        assert!(!is_context_overflow_error("connection refused"));
     }
 }

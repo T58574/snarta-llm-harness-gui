@@ -236,7 +236,7 @@ impl ShellJobManager {
             full[start..].to_string()
         };
 
-        Ok((chunk, available, is_done))
+        Ok((strip_ansi_codes(&chunk), available, is_done))
     }
 
     pub fn kill_job(&self, job_id: &str) -> io::Result<String> {
@@ -368,7 +368,53 @@ pub fn run_exec_cmd(cwd: &Path, command: &str, max_bytes: u64) -> io::Result<Str
         (false, false) => format!("{out}\n[stderr]\n{err}"),
     };
 
-    Ok(truncate_head_tail(&res, max_bytes as usize))
+    let cleaned = strip_ansi_codes(&res);
+    Ok(truncate_head_tail(&cleaned, max_bytes as usize))
+}
+
+/// Strips ANSI CSI/OSC escape sequences (colors, cursor movement, hyperlinks) from terminal output
+/// so local models don't waste context tokens on escape noise.
+pub fn strip_ansi_codes(input: &str) -> String {
+    if !input.contains('\x1b') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                // CSI: ESC [ ... final_byte (0x40..=0x7E)
+                Some('[') => {
+                    chars.next();
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: ESC ] ... BEL or ESC \
+                Some(']') => {
+                    chars.next();
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => break,
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub fn truncate_head_tail(content: &str, max_bytes: usize) -> String {
@@ -377,21 +423,42 @@ pub fn truncate_head_tail(content: &str, max_bytes: usize) -> String {
     }
 
     let lines: Vec<&str> = content.lines().collect();
-    if lines.len() <= (MAX_HEAD_LINES + MAX_TAIL_LINES) {
-        let mut cut = max_bytes;
-        while !content.is_char_boundary(cut) && cut > 0 {
-            cut -= 1;
+    if lines.len() > (MAX_HEAD_LINES + MAX_TAIL_LINES) {
+        let head = &lines[..MAX_HEAD_LINES];
+        let tail = &lines[lines.len() - MAX_TAIL_LINES..];
+        let skipped = lines.len() - (MAX_HEAD_LINES + MAX_TAIL_LINES);
+        let candidate = format!(
+            "{}\n\n... [omitted {skipped} lines] ...\n\n{}",
+            head.join("\n"),
+            tail.join("\n")
+        );
+        if candidate.len() <= max_bytes {
+            return candidate;
         }
-        return format!("{}\n... [обрезано]", &content[..cut]);
     }
 
-    let head = &lines[..MAX_HEAD_LINES];
-    let tail = &lines[lines.len() - MAX_TAIL_LINES..];
-    let skipped = lines.len() - (MAX_HEAD_LINES + MAX_TAIL_LINES);
-
+    // Byte-level head+tail truncation so final compiler/test errors at the end are preserved.
+    let head_budget = (max_bytes * 40) / 100;
+    let tail_budget = (max_bytes * 55) / 100;
+    let mut head_end = head_budget.min(content.len());
+    while head_end > 0 && !content.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = content.len().saturating_sub(tail_budget);
+    while tail_start < content.len() && !content.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    if head_end >= tail_start {
+        let mut cut = max_bytes.min(content.len());
+        while cut > 0 && !content.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        return format!("{}\n... [truncated]", &content[..cut]);
+    }
+    let omitted_bytes = tail_start.saturating_sub(head_end);
     format!(
-        "{}\n\n... [пропущено {skipped} строк вывода] ...\n\n{}",
-        head.join("\n"),
-        tail.join("\n")
+        "{}\n\n... [omitted {omitted_bytes} bytes] ...\n\n{}",
+        &content[..head_end],
+        &content[tail_start..]
     )
 }

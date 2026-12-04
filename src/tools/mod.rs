@@ -8,8 +8,8 @@ pub mod web_scrape;
 pub mod web_search;
 
 pub use registry::{
-    execute_tool_call, format_tool_summary, sanitize_tool_arguments_for_server,
-    tool_definitions_json,
+    active_tool_definitions_json, execute_tool_call, format_tool_summary,
+    sanitize_tool_arguments_for_server,
 };
 
 #[cfg(test)]
@@ -130,6 +130,7 @@ pub fn get_firecrawl_api_key() -> Option<String> {
 }
 
 pub const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
+pub const MAX_CONSECUTIVE_TOOL_ERRORS: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutcome {
@@ -144,6 +145,9 @@ pub struct ToolLoopGuard {
     pub steps: u32,
     pub last_sig: Option<(String, String)>,
     pub repeat_count: usize,
+    recent_sigs: Vec<(String, String)>,
+    consecutive_err_tool: Option<String>,
+    consecutive_err_count: usize,
 }
 
 impl ToolLoopGuard {
@@ -151,6 +155,14 @@ impl ToolLoopGuard {
         if self.steps >= max_steps {
             return Err(format!("Tool step limit ({max_steps}) reached."));
         }
+        if self.consecutive_err_tool.as_deref() == Some(name)
+            && self.consecutive_err_count >= MAX_CONSECUTIVE_TOOL_ERRORS
+        {
+            return Err(format!(
+                "Tool '{name}' failed {MAX_CONSECUTIVE_TOOL_ERRORS} times in a row. Stop repeating the same approach, inspect the error, or ask the user."
+            ));
+        }
+
         self.steps += 1;
         let sig = (name.to_string(), args.trim().to_string());
         if self.last_sig.as_ref() == Some(&sig) {
@@ -161,10 +173,45 @@ impl ToolLoopGuard {
                 ));
             }
         } else {
-            self.last_sig = Some(sig);
+            self.last_sig = Some(sig.clone());
             self.repeat_count = 1;
         }
+
+        // Detect period-2 ping-pong loops: A, B, A, B, A, B
+        self.recent_sigs.push(sig);
+        if self.recent_sigs.len() > 8 {
+            self.recent_sigs.remove(0);
+        }
+        let n = self.recent_sigs.len();
+        if n >= 6
+            && self.recent_sigs[n - 1] == self.recent_sigs[n - 3]
+            && self.recent_sigs[n - 3] == self.recent_sigs[n - 5]
+            && self.recent_sigs[n - 2] == self.recent_sigs[n - 4]
+            && self.recent_sigs[n - 4] == self.recent_sigs[n - 6]
+            && self.recent_sigs[n - 1] != self.recent_sigs[n - 2]
+        {
+            return Err(format!(
+                "Alternating tool loop detected ('{}' <-> '{}'). Change strategy instead of repeating the same cycle.",
+                self.recent_sigs[n - 2].0,
+                self.recent_sigs[n - 1].0
+            ));
+        }
+
         Ok(())
+    }
+
+    pub fn record_outcome(&mut self, name: &str, is_error: bool) {
+        if is_error {
+            if self.consecutive_err_tool.as_deref() == Some(name) {
+                self.consecutive_err_count += 1;
+            } else {
+                self.consecutive_err_tool = Some(name.to_string());
+                self.consecutive_err_count = 1;
+            }
+        } else {
+            self.consecutive_err_tool = None;
+            self.consecutive_err_count = 0;
+        }
     }
 }
 
