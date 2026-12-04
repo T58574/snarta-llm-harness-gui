@@ -52,7 +52,7 @@ fn external_service_keys() -> &'static Mutex<ExternalServiceKeys> {
             exa_mode: "auto".to_string(),
             firecrawl_api_url: "https://api.firecrawl.dev".to_string(),
             firecrawl_mode: "auto".to_string(),
-            firecrawl_monthly_credit_limit: 500,
+            firecrawl_monthly_credit_limit: 1000,
             ..Default::default()
         })
     })

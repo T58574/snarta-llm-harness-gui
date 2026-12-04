@@ -9,7 +9,10 @@ use crate::tools::plan::{
 use crate::tools::search_local::{harness_glob, harness_grep};
 use crate::tools::security::resolve_user_path;
 use crate::tools::shell::{ShellJobManager, run_exec_cmd};
-use crate::tools::web_scrape::{alexandria_discover, alexandria_scrape};
+use crate::tools::web_scrape::{
+    FirecrawlScrapeOptions, alexandria_discover, alexandria_scrape, firecrawl_crawl,
+    firecrawl_map, firecrawl_scrape, firecrawl_search,
+};
 use crate::tools::web_search::{execute_search_cascade, format_search_results};
 use crate::tools::{
     ToolOutcome, get_exa_api_key, get_firecrawl_api_key, get_parallel_api_key, get_tavily_api_key,
@@ -41,9 +44,13 @@ pub fn tool_definitions_json() -> Value {
       {"type":"function","function":{"name":"task_update","description":"Update task status (pending, in_progress, completed, blocked).","parameters":{"type":"object","properties":{"id":{"type":"integer"},"status":{"type":"string"}},"required":["id","status"]}}},
       {"type":"function","function":{"name":"ask_user","description":"Ask user a structured question when facing ambiguity or to select options.","parameters":{"type":"object","properties":{"question":{"type":"string"},"options":{"type":"array","items":{"type":"string"}},"allow_free_text":{"type":"boolean"}},"required":["question"]}}},
       {"type":"function","function":{"name":"plan_mode","description":"Enter or exit strict planning mode (read-only mode prior to user plan approval).","parameters":{"type":"object","properties":{"action":{"type":"string","enum":["enter","exit"]},"summary":{"type":"string"}},"required":["action"]}}},
-      {"type":"function","function":{"name":"web_search","description":"Cascading web search (Tavily / Parallel.ai / Exa.ai) with built-in failover.","parameters":{"type":"object","properties":{"query":{"type":"string"},"provider":{"type":"string"}},"required":["query"]}}},
-      {"type":"function","function":{"name":"alexandria_search","description":"Search providers in Firecrawl Alexandria knowledge base (free).","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}},
-      {"type":"function","function":{"name":"alexandria_scrape","description":"Extract data via discovered Firecrawl Alexandria capability (uses credits).","parameters":{"type":"object","properties":{"provider":{"type":"string"},"capability":{"type":"string"},"options":{"type":"object"}},"required":["provider","capability"]}}}
+      {"type":"function","function":{"name":"web_search","description":"Cascading web search across configured providers (Tavily / Parallel.ai / Exa.ai / Firecrawl) with automatic failover.","parameters":{"type":"object","properties":{"query":{"type":"string"},"provider":{"type":"string","enum":["cascade","tavily","parallel","exa","firecrawl"]},"max_results":{"type":"integer"}},"required":["query"]}}},
+      {"type":"function","function":{"name":"firecrawl_scrape","description":"Scrape a webpage URL via Firecrawl v2 into clean markdown, html, links, summary, or structured JSON (uses credits).","parameters":{"type":"object","properties":{"url":{"type":"string"},"formats":{"type":"array","items":{"type":"string"}},"only_main_content":{"type":"boolean"},"wait_for":{"type":"integer"},"json_prompt":{"type":"string"},"json_schema":{"type":"object"}},"required":["url"]}}},
+      {"type":"function","function":{"name":"firecrawl_search","description":"Search web, news, or images via Firecrawl v2, optionally scraping result pages (uses credits).","parameters":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"},"sources":{"type":"array","items":{"type":"string"}},"scrape_formats":{"type":"array","items":{"type":"string"}}},"required":["query"]}}},
+      {"type":"function","function":{"name":"firecrawl_map","description":"Discover and list URLs on a website domain via Firecrawl v2 /map (uses credits).","parameters":{"type":"object","properties":{"url":{"type":"string"},"search":{"type":"string"},"limit":{"type":"integer"},"include_subdomains":{"type":"boolean"}},"required":["url"]}}},
+      {"type":"function","function":{"name":"firecrawl_crawl","description":"Crawl multiple pages starting from a URL via Firecrawl v2 /crawl (uses credits).","parameters":{"type":"object","properties":{"url":{"type":"string"},"limit":{"type":"integer"},"max_depth":{"type":"integer"},"include_paths":{"type":"array","items":{"type":"string"}},"exclude_paths":{"type":"array","items":{"type":"string"}},"formats":{"type":"array","items":{"type":"string"}}},"required":["url"]}}},
+      {"type":"function","function":{"name":"alexandria_search","description":"Discover third-party data providers and capabilities in Firecrawl Alexandria (free).","parameters":{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}},"required":["query"]}}},
+      {"type":"function","function":{"name":"alexandria_scrape","description":"Execute a discovered Firecrawl Alexandria provider capability (uses credits). Call alexandria_search first to get exact provider, capability, and options.","parameters":{"type":"object","properties":{"provider":{"type":"string"},"capability":{"type":"string"},"options":{"type":"object"}},"required":["provider","capability"]}}}
     ]"#;
     serde_json::from_str(JSON_STR).unwrap_or(Value::Array(Vec::new()))
 }
@@ -51,10 +58,11 @@ pub fn tool_definitions_json() -> Value {
 /// Returns the active tool schemas filtered by currently configured capabilities
 /// (hiding unconfigured web/Firecrawl tools to save context tokens for local models).
 pub fn active_tool_definitions_json() -> Value {
+    let has_firecrawl = get_firecrawl_api_key().is_some();
     let has_web_search = get_tavily_api_key().is_some()
         || get_parallel_api_key().is_some()
-        || get_exa_api_key().is_some();
-    let has_firecrawl = get_firecrawl_api_key().is_some();
+        || get_exa_api_key().is_some()
+        || has_firecrawl;
     filter_tool_definitions(tool_definitions_json(), has_web_search, has_firecrawl)
 }
 
@@ -72,7 +80,12 @@ pub fn filter_tool_definitions(
             let name = item["function"]["name"].as_str().unwrap_or("");
             match name {
                 "web_search" => include_web_search,
-                "alexandria_search" | "alexandria_scrape" => include_firecrawl,
+                "firecrawl_scrape"
+                | "firecrawl_search"
+                | "firecrawl_map"
+                | "firecrawl_crawl"
+                | "alexandria_search"
+                | "alexandria_scrape" => include_firecrawl,
                 _ => true,
             }
         })
@@ -128,6 +141,10 @@ pub fn format_tool_summary(name: &str, args_json: &str) -> String {
         "ask_user" => format!("ask: {}", args["question"].as_str().unwrap_or("")),
         "plan_mode" => format!("plan: {}", args["action"].as_str().unwrap_or("")),
         "web_search" => format!("web search: {}", args["query"].as_str().unwrap_or("")),
+        "firecrawl_scrape" => format!("Firecrawl scrape: {}", args["url"].as_str().unwrap_or("")),
+        "firecrawl_search" => format!("Firecrawl search: {}", args["query"].as_str().unwrap_or("")),
+        "firecrawl_map" => format!("Firecrawl map: {}", args["url"].as_str().unwrap_or("")),
+        "firecrawl_crawl" => format!("Firecrawl crawl: {}", args["url"].as_str().unwrap_or("")),
         "alexandria_search" => {
             format!("Alexandria search: {}", args["query"].as_str().unwrap_or(""))
         }
@@ -264,10 +281,33 @@ pub fn coerce_tool_args(mut args: Value) -> Value {
         return args;
     };
 
-    const INT_KEYS: &[&str] = &["start_line", "end_line", "byte_offset", "limit", "cursor", "id"];
-    const BOOL_KEYS: &[&str] = &["append", "allow_free_text"];
-    const ARRAY_KEYS: &[&str] = &["edits", "options"];
-    const OBJECT_KEYS: &[&str] = &["options"];
+    const INT_KEYS: &[&str] = &[
+        "start_line",
+        "end_line",
+        "byte_offset",
+        "limit",
+        "cursor",
+        "id",
+        "max_results",
+        "wait_for",
+        "max_depth",
+    ];
+    const BOOL_KEYS: &[&str] = &[
+        "append",
+        "allow_free_text",
+        "only_main_content",
+        "include_subdomains",
+    ];
+    const ARRAY_KEYS: &[&str] = &[
+        "edits",
+        "options",
+        "formats",
+        "sources",
+        "scrape_formats",
+        "include_paths",
+        "exclude_paths",
+    ];
+    const OBJECT_KEYS: &[&str] = &["options", "json_schema"];
 
     for key in INT_KEYS {
         if let Some(val) = obj.get_mut(*key)
@@ -597,9 +637,10 @@ fn run_tool(
         "web_search" => {
             let q = args["query"].as_str().unwrap_or("");
             let pref = args["provider"].as_str();
+            let max_results = args["max_results"].as_u64().unwrap_or(5) as usize;
             let outcome = execute_search_cascade(
                 q,
-                5,
+                max_results,
                 pref,
                 get_tavily_api_key().as_deref(),
                 get_parallel_api_key().as_deref(),
@@ -607,15 +648,89 @@ fn run_tool(
             )?;
             Ok(format_search_results(&outcome))
         }
-        "alexandria_search" => {
-            let q = args["query"].as_str().unwrap_or("");
+        "firecrawl_scrape" => {
             let key = get_firecrawl_api_key().ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
                     "FIRECRAWL_API_KEY is not set in [firecrawl] snarta.toml or environment",
                 )
             })?;
-            let caps = alexandria_discover(&key, q)?;
+            let url = args["url"].as_str().unwrap_or("");
+            let opts = FirecrawlScrapeOptions {
+                formats: json_string_array(&args["formats"]),
+                only_main_content: args["only_main_content"].as_bool(),
+                wait_for: args["wait_for"].as_u64(),
+                json_prompt: args["json_prompt"].as_str().map(String::from),
+                json_schema: args.get("json_schema").filter(|v| v.is_object()).cloned(),
+            };
+            let (content, cost) = firecrawl_scrape(life_dir, &key, url, &opts)?;
+            Ok(format!("Credits charged: {cost}\n\n{content}"))
+        }
+        "firecrawl_search" => {
+            let key = get_firecrawl_api_key().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "FIRECRAWL_API_KEY is not set in [firecrawl] snarta.toml or environment",
+                )
+            })?;
+            let q = args["query"].as_str().unwrap_or("");
+            let limit = args["limit"].as_u64().unwrap_or(5) as usize;
+            let sources = json_string_array(&args["sources"]);
+            let scrape_formats = json_string_array(&args["scrape_formats"]);
+            let (content, cost) =
+                firecrawl_search(life_dir, &key, q, limit, &sources, &scrape_formats)?;
+            Ok(format!("Credits charged: {cost}\n\n{content}"))
+        }
+        "firecrawl_map" => {
+            let key = get_firecrawl_api_key().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "FIRECRAWL_API_KEY is not set in [firecrawl] snarta.toml or environment",
+                )
+            })?;
+            let url = args["url"].as_str().unwrap_or("");
+            let search = args["search"].as_str();
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+            let include_subdomains = args["include_subdomains"].as_bool().unwrap_or(false);
+            let (content, cost) =
+                firecrawl_map(life_dir, &key, url, search, limit, include_subdomains)?;
+            Ok(format!("Credits charged: {cost}\n\n{content}"))
+        }
+        "firecrawl_crawl" => {
+            let key = get_firecrawl_api_key().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "FIRECRAWL_API_KEY is not set in [firecrawl] snarta.toml or environment",
+                )
+            })?;
+            let url = args["url"].as_str().unwrap_or("");
+            let limit = args["limit"].as_u64().unwrap_or(5) as usize;
+            let max_depth = args["max_depth"].as_u64().map(|n| n as u32);
+            let include_paths = json_string_array(&args["include_paths"]);
+            let exclude_paths = json_string_array(&args["exclude_paths"]);
+            let formats = json_string_array(&args["formats"]);
+            let (content, cost) = firecrawl_crawl(
+                life_dir,
+                &key,
+                url,
+                limit,
+                max_depth,
+                &include_paths,
+                &exclude_paths,
+                &formats,
+            )?;
+            Ok(format!("Credits charged: {cost}\n\n{content}"))
+        }
+        "alexandria_search" => {
+            let q = args["query"].as_str().unwrap_or("");
+            let limit = args["limit"].as_u64().unwrap_or(5) as usize;
+            let key = get_firecrawl_api_key().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "FIRECRAWL_API_KEY is not set in [firecrawl] snarta.toml or environment",
+                )
+            })?;
+            let caps = alexandria_discover(&key, q, limit)?;
             if caps.is_empty() {
                 return Ok("Alexandria returned no matching providers.".to_string());
             }
@@ -624,14 +739,22 @@ fn run_tool(
                 caps.len()
             );
             for (idx, c) in caps.iter().enumerate() {
+                let price_label = c
+                    .credits_cost
+                    .map(|p| format!("{p} credits"))
+                    .unwrap_or_else(|| "see description".to_string());
                 out.push_str(&format!(
-                    "{}. **{}** (`{}`)\n   Price: {} credits | {}\n",
+                    "{}. **{}** / `{}`\n   Price: {} | {}\n",
                     idx + 1,
                     c.provider,
-                    c.address,
-                    c.price_credits,
+                    c.capability,
+                    price_label,
                     c.description
                 ));
+                if let Some(schema) = &c.options_schema {
+                    let compact = serde_json::to_string(schema).unwrap_or_default();
+                    out.push_str(&format!("   Options: {}\n", truncate_str(&compact, 240)));
+                }
             }
             Ok(out)
         }
@@ -652,6 +775,21 @@ fn run_tool(
             io::ErrorKind::NotFound,
             format!("unknown tool '{other}'"),
         )),
+    }
+}
+
+fn json_string_array(val: &Value) -> Vec<String> {
+    if let Some(arr) = val.as_array() {
+        arr.iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect()
+    } else if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        vec![s.to_string()]
+    } else {
+        Vec::new()
     }
 }
 
@@ -703,8 +841,12 @@ mod tests {
             .iter()
             .filter_map(|v| v["function"]["name"].as_str())
             .collect();
-        assert_eq!(names.len(), all_len - 3);
+        assert_eq!(names.len(), all_len - 7);
         assert!(!names.contains(&"web_search"));
+        assert!(!names.contains(&"firecrawl_scrape"));
+        assert!(!names.contains(&"firecrawl_search"));
+        assert!(!names.contains(&"firecrawl_map"));
+        assert!(!names.contains(&"firecrawl_crawl"));
         assert!(!names.contains(&"alexandria_search"));
         assert!(!names.contains(&"alexandria_scrape"));
     }

@@ -80,6 +80,67 @@ pub fn render_search_card(trace: &ToolTrace, _is_streaming: bool) -> AnyElement 
                 }))
                 .into_any_element()
         }
+        "firecrawl_scrape" | "firecrawl_search" | "firecrawl_map" | "firecrawl_crawl" => {
+            let label = match trace.name.as_str() {
+                "firecrawl_scrape" => "FIRECRAWL SCRAPE",
+                "firecrawl_search" => "FIRECRAWL ПОИСК",
+                "firecrawl_map" => "FIRECRAWL КАРТА",
+                _ => "FIRECRAWL CRAWL",
+            };
+            let title = args
+                .get("url")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            v_flex()
+                .w_full()
+                .p_2p5()
+                .rounded_lg()
+                .bg(COLOR_BG_CANVAS)
+                .border_1()
+                .border_color(COLOR_BORDER)
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(COLOR_ACCENT_ORANGE_MUTED)
+                                .text_size(rems(0.7))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(COLOR_ACCENT_ORANGE)
+                                .child(icons::globe().size(px(11.0)).text_color(COLOR_ACCENT_ORANGE))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(rems(0.82))
+                                .text_color(COLOR_TEXT_PRIMARY)
+                                .child(title),
+                        ),
+                )
+                .children((!trace.output.is_empty()).then(|| {
+                    div()
+                        .max_h(rems(10.0))
+                        .overflow_hidden()
+                        .p_2()
+                        .rounded_md()
+                        .bg(COLOR_BG_INPUT)
+                        .text_size(rems(0.75))
+                        .text_color(COLOR_TEXT_MUTED)
+                        .child(trace.output.clone())
+                }))
+                .into_any_element()
+        }
         "alexandria_search" | "alexandria_scrape" => {
             let is_scrape = trace.name == "alexandria_scrape";
             let label = if is_scrape { "ALEXANDRIA СБОР" } else { "ALEXANDRIA КАТАЛОГ" };

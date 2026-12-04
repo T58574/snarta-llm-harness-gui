@@ -32,6 +32,10 @@ pub fn render_tool_trace(
             shell::render_shell_card(trace, is_streaming)
         }
         "web_search"
+        | "firecrawl_scrape"
+        | "firecrawl_search"
+        | "firecrawl_map"
+        | "firecrawl_crawl"
         | "alexandria_search"
         | "alexandria_scrape"
         | "glob_files"

@@ -196,6 +196,7 @@ impl SettingsModal {
             ("tavily", "Tavily"),
             ("parallel", "Parallel"),
             ("exa", "Exa"),
+            ("firecrawl", "Firecrawl"),
         ];
 
         v_flex()
@@ -265,7 +266,7 @@ impl SettingsModal {
                             )))
                             .child(div().flex_1().child(Self::render_field(
                                 "Режим Parallel",
-                                "Режим поиска Parallel (например, fast)",
+                                "Режим поиска Parallel (fast, basic, advanced, turbo)",
                                 &self.parallel_mode_input,
                             ))),
                     )
@@ -279,7 +280,7 @@ impl SettingsModal {
                             )))
                             .child(div().flex_1().child(Self::render_field(
                                 "Режим Exa",
-                                "Режим поиска Exa (например, auto)",
+                                "Режим поиска Exa (auto, fast, neural, deep)",
                                 &self.exa_mode_input,
                             ))),
                     ),
@@ -313,8 +314,8 @@ impl SettingsModal {
                         h_flex()
                             .gap_3()
                             .child(div().flex_1().child(Self::render_field(
-                                "Режим Firecrawl",
-                                "Режим скрапинга Firecrawl (например, auto)",
+                                "Формат Firecrawl по умолчанию",
+                                "Формат скрапинга (auto/markdown, html, links, summary)",
                                 &self.firecrawl_mode_input,
                             )))
                             .child(div().flex_1().child(Self::render_field(
