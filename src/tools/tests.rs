@@ -252,7 +252,11 @@ fn glob_patterns_follow_gitignore_semantics() {
 
 #[test]
 fn edit_file_handles_blank_lines_and_batch_edits() {
-    let base = temp_test_dir("edit_batch");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("snarta_edit_batch_{nanos}"));
     let work = base.join("work");
     let life = base.join("life");
     std::fs::create_dir_all(&work).unwrap();
