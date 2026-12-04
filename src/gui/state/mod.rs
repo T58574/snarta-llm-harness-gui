@@ -109,6 +109,9 @@ pub struct AppState {
     pub system_menu_open: bool,
     pub active_modal: Option<ActiveModal>,
     pub prepare_candidates: Vec<(crate::sysmon::optimize::PrepareCandidate, bool)>,
+    pub prepare_ram_used_mib: u64,
+    pub prepare_ram_total_mib: u64,
+    pub prepare_last_result: Option<String>,
     pub status_notice: Option<String>,
     pub server: ServerController,
     pub server_status: ServerStatus,
@@ -180,6 +183,9 @@ impl AppState {
             system_menu_open: false,
             active_modal: None,
             prepare_candidates: Vec::new(),
+            prepare_ram_used_mib: 0,
+            prepare_ram_total_mib: 0,
+            prepare_last_result: None,
             status_notice: None,
             server,
             server_status,
@@ -473,13 +479,78 @@ impl AppState {
             &self.cfg.prepare,
             srv_pid,
         );
-        self.prepare_candidates = plan.candidates.into_iter().map(|h| (h, true)).collect();
+        self.prepare_ram_used_mib = plan.ram_used_mib;
+        self.prepare_ram_total_mib = plan.ram_total_mib;
+        self.prepare_candidates = plan
+            .candidates
+            .into_iter()
+            .map(|h| {
+                let rec = h.recommended;
+                (h, rec)
+            })
+            .collect();
+    }
+
+    pub fn ignore_prepare_process(&mut self, name: &str) {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if !self
+            .cfg
+            .prepare
+            .never_list
+            .iter()
+            .any(|n| n.trim().eq_ignore_ascii_case(clean))
+        {
+            self.cfg.prepare.never_list.push(clean.to_string());
+            let cfg_path = self.paths.config_file();
+            let _ = self.cfg.save(&cfg_path);
+        }
+        self.prepare_last_result = Some(format!(
+            "Процесс {clean} добавлен в never_list (больше не предлагается)."
+        ));
+        self.rescan_prepare();
+    }
+
+    pub fn run_prepare_cleanup(&mut self) {
+        let target_pids: Vec<u32> = self
+            .prepare_candidates
+            .iter()
+            .filter(|(_, sel)| *sel)
+            .flat_map(|(c, _)| c.pids.clone())
+            .collect();
+        if target_pids.is_empty() {
+            return;
+        }
+        let vram_before = self.vram.used_mib;
+        let ram_before = self.prepare_ram_used_mib;
+
+        let report = crate::sysmon::optimize::close_processes_fast(&target_pids);
+        self.refresh_vram();
+        self.rescan_prepare();
+
+        let vram_freed = vram_before.saturating_sub(self.vram.used_mib);
+        let ram_freed = ram_before.saturating_sub(self.prepare_ram_used_mib);
+        let mut summary = format!(
+            "Закрыто {} проц. · освобождено ~{vram_freed} MB VRAM · ~{ram_freed} MB RAM",
+            report.closed_pids
+        );
+        if report.remaining_pids > 0 {
+            summary.push_str(&format!(
+                " ({} не удалось закрыть — нет прав или перезапустились)",
+                report.remaining_pids
+            ));
+        }
+        self.prepare_last_result = Some(summary);
     }
 
     pub fn open_modal(&mut self, modal: ActiveModal) {
         if modal == ActiveModal::Models {
             self.rescan_models();
         } else if modal == ActiveModal::Prepare {
+            self.prepare_last_result = None;
+            self.refresh_vram();
             self.rescan_prepare();
         } else if modal == ActiveModal::Personas {
             self.workspace.reload_personas(&self.paths);

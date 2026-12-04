@@ -157,6 +157,8 @@ pub struct PrepareConfig {
     pub kill_list: Vec<String>,
     pub never_list: Vec<String>,
     pub dry_run: bool,
+    pub min_vram_mib: u64,
+    pub min_ram_mib: u64,
 }
 
 impl Default for PrepareConfig {
@@ -165,6 +167,8 @@ impl Default for PrepareConfig {
             kill_list: DEFAULT_KILL_LIST.iter().map(|s| (*s).to_string()).collect(),
             never_list: Vec::new(),
             dry_run: false,
+            min_vram_mib: 16,
+            min_ram_mib: 300,
         }
     }
 }

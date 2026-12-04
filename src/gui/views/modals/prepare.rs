@@ -5,9 +5,11 @@ use crate::gui::theme::{
     COLOR_ACCENT_GREEN, COLOR_ACCENT_ORANGE, COLOR_BG_CANVAS, COLOR_BG_ELEVATED,
     COLOR_BG_ELEVATED_HOVER, COLOR_BORDER, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
 };
-use crate::sysmon::optimize::close_processes_fast;
+use crate::sysmon::optimize::CandidateReason;
 use gpui::InteractiveElement as _;
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::{Sizable, Size, h_flex, v_flex};
@@ -27,13 +29,20 @@ impl PrepareModal {
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
         let candidates = &state.prepare_candidates;
+        let vram_used = state.vram.used_mib;
+        let vram_total = state.vram.total_mib;
+        let vram_free = vram_total.saturating_sub(vram_used);
+        let ram_used = state.prepare_ram_used_mib;
+        let ram_total = state.prepare_ram_total_mib;
+        let ram_free = ram_total.saturating_sub(ram_used);
+        let last_result = state.prepare_last_result.clone();
 
+        let selected_groups = candidates.iter().filter(|(_, sel)| *sel).count();
         let total_ram_mib: u64 = candidates
             .iter()
             .filter(|(_, sel)| *sel)
             .map(|(c, _)| c.ram_mib)
             .sum();
-
         let total_vram_mib: u64 = candidates
             .iter()
             .filter(|(_, sel)| *sel)
@@ -43,14 +52,14 @@ impl PrepareModal {
         let has_candidates = !candidates.is_empty();
 
         v_flex()
-            .w(rems(40.0))
+            .w(rems(44.0))
             .p_5()
             .rounded_2xl()
             .bg(crate::gui::theme::COLOR_GLASS_MODAL)
             .border_1()
             .border_color(crate::gui::theme::COLOR_BORDER_GLASS_STRONG)
             .shadow_2xl()
-            .gap_3p5()
+            .gap_3()
             .child(
                 h_flex()
                     .justify_between()
@@ -59,7 +68,11 @@ impl PrepareModal {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .child(icons::broom().with_size(Size::Medium).text_color(COLOR_ACCENT_ORANGE))
+                            .child(
+                                icons::broom()
+                                    .with_size(Size::Medium)
+                                    .text_color(COLOR_ACCENT_ORANGE),
+                            )
                             .child(
                                 div()
                                     .text_size(rems(1.1))
@@ -77,13 +90,13 @@ impl PrepareModal {
                                     .ghost()
                                     .with_size(Size::Small)
                                     .icon(icons::refresh())
-                                    .tooltip("Обновить список процессов")
+                                    .tooltip("Обновить список процессов и телеметрию")
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
                                             state_entity.update(cx, |s, cx| {
-                                                s.rescan_prepare();
                                                 s.refresh_vram();
+                                                s.rescan_prepare();
                                                 cx.notify();
                                             });
                                         }
@@ -107,12 +120,157 @@ impl PrepareModal {
                             ),
                     ),
             )
+            // Live system VRAM & RAM summary strip
             .child(
-                div()
-                    .text_size(rems(0.84))
-                    .text_color(COLOR_TEXT_MUTED)
-                    .child("Отметьте фоновые процессы для закрытия. Список обновится автоматически после очистки."),
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(COLOR_BG_CANVAS)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        div()
+                            .text_size(rems(0.78))
+                            .text_color(COLOR_TEXT_PRIMARY)
+                            .child(if vram_total > 0 {
+                                format!(
+                                    "VRAM: {vram_used} / {vram_total} MB (свободно {vram_free} MB)"
+                                )
+                            } else {
+                                "VRAM: н/д".to_string()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(0.78))
+                            .text_color(COLOR_TEXT_MUTED)
+                            .child(if ram_total > 0 {
+                                format!(
+                                    "RAM: {:.1} / {:.1} GB (свободно {:.1} GB)",
+                                    ram_used as f64 / 1024.0,
+                                    ram_total as f64 / 1024.0,
+                                    ram_free as f64 / 1024.0
+                                )
+                            } else {
+                                "RAM: н/д".to_string()
+                            }),
+                    ),
             )
+            // Quick selection presets
+            .when(has_candidates, |this| {
+                this.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(rems(0.78))
+                                .text_color(COLOR_TEXT_MUTED)
+                                .child("Рабочие IDE и системные хосты сняты по умолчанию."),
+                        )
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Button::new("prep-sel-rec")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .label("Реком.")
+                                        .on_click({
+                                            let state_entity = state_entity.clone();
+                                            move |_, _, cx| {
+                                                state_entity.update(cx, |s, cx| {
+                                                    for (c, sel) in &mut s.prepare_candidates {
+                                                        *sel = c.recommended;
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("prep-sel-vram")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .label("Только VRAM")
+                                        .on_click({
+                                            let state_entity = state_entity.clone();
+                                            move |_, _, cx| {
+                                                state_entity.update(cx, |s, cx| {
+                                                    for (c, sel) in &mut s.prepare_candidates {
+                                                        *sel = c.vram_mib > 0;
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("prep-sel-all")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .label("Все")
+                                        .on_click({
+                                            let state_entity = state_entity.clone();
+                                            move |_, _, cx| {
+                                                state_entity.update(cx, |s, cx| {
+                                                    for (_, sel) in &mut s.prepare_candidates {
+                                                        *sel = true;
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("prep-sel-none")
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .label("Снять")
+                                        .on_click({
+                                            let state_entity = state_entity.clone();
+                                            move |_, _, cx| {
+                                                state_entity.update(cx, |s, cx| {
+                                                    for (_, sel) in &mut s.prepare_candidates {
+                                                        *sel = false;
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }),
+                                ),
+                        ),
+                )
+            })
+            // Last cleanup outcome banner
+            .when_some(last_result, |this, msg| {
+                this.child(
+                    h_flex()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .items_center()
+                        .rounded_lg()
+                        .bg(COLOR_ACCENT_GREEN.opacity(0.12))
+                        .border_1()
+                        .border_color(COLOR_ACCENT_GREEN.opacity(0.35))
+                        .child(
+                            icons::check()
+                                .with_size(Size::Small)
+                                .text_color(COLOR_ACCENT_GREEN),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(0.8))
+                                .text_color(COLOR_TEXT_PRIMARY)
+                                .child(msg),
+                        ),
+                )
+            })
             .child(
                 v_flex()
                     .id("prepare-scroll")
@@ -129,12 +287,18 @@ impl PrepareModal {
                                 .bg(COLOR_BG_ELEVATED)
                                 .border_1()
                                 .border_color(COLOR_BORDER)
-                                .child(icons::check().with_size(Size::Medium).text_color(COLOR_ACCENT_GREEN))
+                                .child(
+                                    icons::check()
+                                        .with_size(Size::Medium)
+                                        .text_color(COLOR_ACCENT_GREEN),
+                                )
                                 .child(
                                     div()
                                         .text_size(rems(0.88))
                                         .text_color(COLOR_TEXT_MUTED)
-                                        .child("Фоновые процессы не занимают заметный объём RAM или VRAM."),
+                                        .child(
+                                            "Фоновые процессы не занимают заметный объём RAM или VRAM.",
+                                        ),
                                 )
                                 .into_any_element(),
                         ]
@@ -144,11 +308,20 @@ impl PrepareModal {
                             .enumerate()
                             .map(|(idx, (c, selected))| {
                                 let name = c.name.clone();
+                                let name_for_ignore = c.name.clone();
                                 let pids_count = c.pids.len();
                                 let ram = c.ram_mib;
                                 let vram = c.vram_mib;
+                                let shared = c.shared_vram_mib;
+                                let reason = c.reason;
                                 let sel = *selected;
                                 let state_entity = state_entity.clone();
+
+                                let mem_label = if shared >= 32 {
+                                    format!("{ram} MB RAM · {vram} MB VRAM (+{shared} shared)")
+                                } else {
+                                    format!("{ram} MB RAM · {vram} MB VRAM")
+                                };
 
                                 h_flex()
                                     .id(format!("cand-item-{}", idx))
@@ -156,7 +329,7 @@ impl PrepareModal {
                                     .items_center()
                                     .px_3()
                                     .py_2()
-                                    .gap_3()
+                                    .gap_2p5()
                                     .rounded_lg()
                                     .bg(COLOR_BG_ELEVATED)
                                     .border_1()
@@ -184,7 +357,7 @@ impl PrepareModal {
                                         h_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .gap_2p5()
+                                            .gap_2()
                                             .items_center()
                                             .child(
                                                 Checkbox::new(format!("cand-chk-{}", idx))
@@ -195,7 +368,10 @@ impl PrepareModal {
                                                         move |next, _, cx| {
                                                             let next_val = *next;
                                                             state_entity.update(cx, |s, cx| {
-                                                                if let Some(item) = s.prepare_candidates.get_mut(idx) {
+                                                                if let Some(item) = s
+                                                                    .prepare_candidates
+                                                                    .get_mut(idx)
+                                                                {
                                                                     item.1 = next_val;
                                                                     cx.notify();
                                                                 }
@@ -208,7 +384,7 @@ impl PrepareModal {
                                                     .min_w_0()
                                                     .truncate()
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_size(rems(0.86))
+                                                    .text_size(rems(0.85))
                                                     .text_color(COLOR_TEXT_PRIMARY)
                                                     .child(name),
                                             )
@@ -219,17 +395,64 @@ impl PrepareModal {
                                                     .py_0p5()
                                                     .rounded_sm()
                                                     .bg(COLOR_BG_CANVAS)
-                                                    .text_size(rems(0.7))
+                                                    .text_size(rems(0.68))
                                                     .text_color(COLOR_TEXT_MUTED)
                                                     .child(format_proc_count(pids_count)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(if reason == CandidateReason::OrphanServer {
+                                                        COLOR_ACCENT_ORANGE.opacity(0.22)
+                                                    } else {
+                                                        COLOR_BG_CANVAS
+                                                    })
+                                                    .text_size(rems(0.68))
+                                                    .text_color(
+                                                        if reason == CandidateReason::OrphanServer {
+                                                            COLOR_ACCENT_ORANGE
+                                                        } else {
+                                                            COLOR_TEXT_MUTED
+                                                        },
+                                                    )
+                                                    .child(reason.label()),
                                             ),
                                     )
                                     .child(
-                                        div()
+                                        h_flex()
                                             .flex_shrink_0()
-                                            .text_size(rems(0.78))
-                                            .text_color(COLOR_TEXT_MUTED)
-                                            .child(format!("{ram} MB RAM · {vram} MB VRAM")),
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .text_size(rems(0.76))
+                                                    .text_color(COLOR_TEXT_MUTED)
+                                                    .child(mem_label),
+                                            )
+                                            .child(
+                                                Button::new(format!("cand-ignore-{}", idx))
+                                                    .ghost()
+                                                    .with_size(Size::XSmall)
+                                                    .icon(icons::close())
+                                                    .tooltip(
+                                                        "Не показывать (добавить в never_list)",
+                                                    )
+                                                    .on_click({
+                                                        let state_entity = state_entity.clone();
+                                                        move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            state_entity.update(cx, |s, cx| {
+                                                                s.ignore_prepare_process(
+                                                                    &name_for_ignore,
+                                                                );
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    }),
+                                            ),
                                     )
                                     .into_any_element()
                             })
@@ -245,10 +468,14 @@ impl PrepareModal {
                     .border_color(COLOR_BORDER)
                     .child(
                         div()
-                            .text_size(rems(0.84))
+                            .text_size(rems(0.82))
                             .text_color(COLOR_TEXT_MUTED)
-                            .child(if has_candidates {
-                                format!("Освободится ~{total_ram_mib} MB RAM · ~{total_vram_mib} MB VRAM")
+                            .child(if selected_groups > 0 {
+                                format!(
+                                    "Выбрано {selected_groups} · ~{total_ram_mib} MB RAM · ~{total_vram_mib} MB VRAM"
+                                )
+                            } else if has_candidates {
+                                "Ничего не выбрано".to_string()
                             } else {
                                 "Активных целей нет".to_string()
                             }),
@@ -256,6 +483,7 @@ impl PrepareModal {
                     .child(if has_candidates {
                         Button::new("terminate-hogs-btn")
                             .danger()
+                            .disabled(selected_groups == 0)
                             .with_size(Size::Medium)
                             .icon(icons::trash())
                             .label("Закрыть выбранные")
@@ -263,15 +491,7 @@ impl PrepareModal {
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
                                     state_entity.update(cx, |s, cx| {
-                                        let target_pids: Vec<u32> = s
-                                            .prepare_candidates
-                                            .iter()
-                                            .filter(|(_, sel)| *sel)
-                                            .flat_map(|(c, _)| c.pids.clone())
-                                            .collect();
-                                        close_processes_fast(&target_pids);
-                                        s.rescan_prepare();
-                                        s.refresh_vram();
+                                        s.run_prepare_cleanup();
                                         cx.notify();
                                     });
                                 }

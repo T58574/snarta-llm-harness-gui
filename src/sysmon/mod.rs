@@ -31,13 +31,15 @@ pub fn set_process_high_priority(_pid: u32, _high: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::sysmon::optimize::is_protected_process;
+    use crate::sysmon::optimize::{is_caution_process, is_protected_process};
 
     #[test]
     fn protects_system_and_never_list_processes() {
         let never = vec!["my_music_app.exe".to_string()];
         assert!(is_protected_process("dwm.exe", 900, &[100, 200], &never));
         assert!(is_protected_process("csrss.exe", 500, &[100], &never));
+        assert!(is_protected_process("SearchHost.exe", 501, &[100], &never));
+        assert!(is_protected_process("Widgets.exe", 502, &[100], &never));
         assert!(is_protected_process("anything.exe", 100, &[100], &never));
         assert!(is_protected_process(
             "My_Music_App.exe",
@@ -46,5 +48,13 @@ mod tests {
             &never
         ));
         assert!(!is_protected_process("chrome.exe", 888, &[100], &never));
+    }
+
+    #[test]
+    fn marks_ides_and_webview_as_caution_unchecked() {
+        assert!(is_caution_process("Code.exe"));
+        assert!(is_caution_process("msedgewebview2.exe"));
+        assert!(is_caution_process("ShareX.exe"));
+        assert!(!is_caution_process("firefox.exe"));
     }
 }
