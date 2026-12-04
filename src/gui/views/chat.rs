@@ -335,29 +335,38 @@ impl ChatView {
                 )
                 .into_any_element()
         } else {
+            let full_debug_copy_text = {
+                let mut text = String::new();
+                if let Some(ref r) = reasoning
+                    && !r.trim().is_empty()
+                {
+                    text.push_str("Рассуждения:\n");
+                    text.push_str(r);
+                    text.push_str("\n\n");
+                }
+                for t in &tools {
+                    if !t.output.is_empty() {
+                        text.push_str(&format!(
+                            "{}({}):\n{}\n\n",
+                            t.name, t.arguments, t.output
+                        ));
+                    } else {
+                        text.push_str(&format!("{}({})\n\n", t.name, t.arguments));
+                    }
+                }
+                if !content.trim().is_empty() {
+                    text.push_str(&content);
+                }
+                text.trim_end().to_string()
+            };
+            let tools_count = tools.len();
             let full_copy_text = {
                 let mut text = String::new();
                 if !content.trim().is_empty() {
                     text.push_str(&content);
                 }
                 if text.is_empty() {
-                    if let Some(ref r) = reasoning
-                        && !r.trim().is_empty() {
-                            text.push_str("Рассуждения:\n");
-                            text.push_str(r);
-                            text.push_str("\n\n");
-                        }
-                    for t in &tools {
-                        if !t.output.is_empty() {
-                            text.push_str(&format!(
-                                "{}({}):\n{}\n\n",
-                                t.name, t.arguments, t.output
-                            ));
-                        } else {
-                            text.push_str(&format!("{}({})\n\n", t.name, t.arguments));
-                        }
-                    }
-                    text = text.trim_end().to_string();
+                    text = full_debug_copy_text.clone();
                 }
                 text
             };
@@ -477,12 +486,11 @@ impl ChatView {
                                                 })
                                         }))
                                 }))
-                                .child(
-                                    Button::new(format!("menu-turn-{}", idx))
-                                        .ghost()
+                                .child({
+                                    let btn = Button::new(format!("menu-turn-{}", idx))
                                         .with_size(Size::XSmall)
                                         .label("•••")
-                                        .tooltip("Технические данные и копирование")
+                                        .tooltip("Действия и технические данные")
                                         .on_click({
                                             let state_entity = state_entity.clone();
                                             move |_, _, cx| {
@@ -491,8 +499,9 @@ impl ChatView {
                                                     cx.notify();
                                                 });
                                             }
-                                        }),
-                                ),
+                                        });
+                                    if menu_open { btn.outline() } else { btn.ghost() }
+                                }),
                         ),
                 )
                 .child(
@@ -509,6 +518,87 @@ impl ChatView {
                             COLOR_BORDER_GLASS
                         })
                         .gap_3()
+                        .children(menu_open.then(|| {
+                            let mut meta_parts = Vec::new();
+                            if !footer_stats.is_empty() {
+                                meta_parts.push(footer_stats.clone());
+                            }
+                            if tools_count > 0 {
+                                meta_parts.push(format!("Инструментов: {tools_count}"));
+                            }
+                            let meta_line = if meta_parts.is_empty() {
+                                "Нет технических метрик".to_string()
+                            } else {
+                                meta_parts.join(" · ")
+                            };
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .flex_wrap()
+                                .gap_2()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(COLOR_BG_CANVAS.opacity(0.65))
+                                .border_1()
+                                .border_color(COLOR_BORDER)
+                                .child(
+                                    div()
+                                        .text_size(rems(0.74))
+                                        .text_color(COLOR_TEXT_MUTED)
+                                        .child(meta_line),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new(format!("menu-copy-text-{}", idx))
+                                                .outline()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::copy())
+                                                .label("Копировать ответ")
+                                                .on_click({
+                                                    let copy_text = full_copy_text.clone();
+                                                    let state_entity = state_entity.clone();
+                                                    move |_, _window, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                copy_text.clone(),
+                                                            ),
+                                                        );
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.toggle_turn_menu(idx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new(format!("menu-copy-full-{}", idx))
+                                                .outline()
+                                                .with_size(Size::XSmall)
+                                                .icon(icons::copy())
+                                                .label("С инструментами")
+                                                .on_click({
+                                                    let copy_text = full_debug_copy_text.clone();
+                                                    let state_entity = state_entity.clone();
+                                                    move |_, _window, cx| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(
+                                                                copy_text.clone(),
+                                                            ),
+                                                        );
+                                                        state_entity.update(cx, |s, cx| {
+                                                            s.toggle_turn_menu(idx);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                }),
+                                        ),
+                                )
+                        }))
                         .children(if is_editing {
                             vec![
                                 v_flex()
@@ -584,7 +674,7 @@ impl ChatView {
                                 })
                                 .collect()
                         })
-                        .children(menu_open.then(|| {
+                        .children((!is_editing).then(|| {
                             h_flex()
                                 .items_center()
                                 .justify_between()
@@ -593,11 +683,7 @@ impl ChatView {
                                 .border_color(COLOR_BORDER_GLASS)
                                 .text_size(rems(0.74))
                                 .text_color(COLOR_TEXT_MUTED)
-                                .child(if footer_stats.is_empty() {
-                                    "Нет метрик".to_string()
-                                } else {
-                                    footer_stats
-                                })
+                                .child(footer_stats)
                                 .child(
                                     Button::new(format!("copy-turn-{}", idx))
                                         .ghost()

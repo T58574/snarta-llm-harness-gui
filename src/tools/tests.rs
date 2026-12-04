@@ -249,3 +249,49 @@ fn glob_patterns_follow_gitignore_semantics() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn edit_file_handles_blank_lines_and_batch_edits() {
+    let base = temp_test_dir("edit_batch");
+    let work = base.join("work");
+    let life = base.join("life");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&life).unwrap();
+
+    std::fs::write(
+        work.join("game.js"),
+        "function start() {\n    initMap();\n\n    initPlayers();\n}\n\nfunction loop() {\n    update();\n}\n",
+    )
+    .unwrap();
+
+    // 1. Indentation/blank-line tolerant match (with blank line inside block)
+    let ed1 = execute_tool_call(
+        &work,
+        &life,
+        &ToolCallItem {
+            id: "b1".into(),
+            name: "edit_file".into(),
+            arguments: r#"{"path":"game.js","old_text":"  initMap();\n\n  initPlayers();","new_text":"    generateMap();\n\n    spawnPlayers();"}"#.into(),
+        },
+        4096,
+    );
+    assert!(ed1.output.contains("File edited successfully"), "ed1: {}", ed1.output);
+
+    // 2. Batch edits array
+    let ed2 = execute_tool_call(
+        &work,
+        &life,
+        &ToolCallItem {
+            id: "b2".into(),
+            name: "edit_file".into(),
+            arguments: r#"{"path":"game.js","edits":[{"old_text":"generateMap();","new_text":"buildLevel(1);"},{"old_text":"update();","new_text":"update(); draw();"}]}"#.into(),
+        },
+        4096,
+    );
+    assert!(ed2.output.contains("Applied 2 edits"), "ed2: {}", ed2.output);
+    let final_src = std::fs::read_to_string(work.join("game.js")).unwrap();
+    assert!(final_src.contains("buildLevel(1);"));
+    assert!(final_src.contains("update(); draw();"));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

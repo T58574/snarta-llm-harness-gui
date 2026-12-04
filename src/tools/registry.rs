@@ -23,8 +23,8 @@ pub fn tool_definitions_json() -> Value {
     const JSON_STR: &str = r#"[
       {"type":"function","function":{"name":"remember","description":"Record an important fact about the user in long-term memory (life/memory.md).","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}},
       {"type":"function","function":{"name":"write_note","description":"Create or append to a note in life/notes/.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}}},
-      {"type":"function","function":{"name":"write_file","description":"Create or overwrite a file on the user's local filesystem at the given path (relative to cwd or absolute path). You run natively on the host PC with full permissions.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}}},
-      {"type":"function","function":{"name":"edit_file","description":"Surgically edit a file on the user's local filesystem by replacing unique old_text with new_text.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["path","old_text","new_text"]}}},
+      {"type":"function","function":{"name":"write_file","description":"Create a NEW file or overwrite a small file on the user's local filesystem. Do NOT use write_file to patch or fix bugs in existing large files — use read_file/grep_files + edit_file instead.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"append":{"type":"boolean"}},"required":["path","content"]}}},
+      {"type":"function","function":{"name":"edit_file","description":"Patch an existing file on the user's local filesystem by replacing unique old_text with new_text (or pass an edits array of {old_text, new_text} pairs to apply multiple patches in one call). ALWAYS prefer edit_file over write_file when modifying existing files; read the target lines with read_file/grep_files first.","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"old_text":{"type":"string"},"new_text":{"type":"string"}},"required":["old_text","new_text"]}}},"required":["path"]}}},
       {"type":"function","function":{"name":"read_file","description":"Read a text file from the user's local filesystem with pagination and ledger tracking.","parameters":{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"byte_offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]}}},
       {"type":"function","function":{"name":"glob_files","description":"Search files by glob pattern returning paths, line counts, and file sizes. Use to locate files instead of shell.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]}}},
       {"type":"function","function":{"name":"grep_files","description":"Fast regex/substring search through file contents (ripgrep with fallback). Use to locate definitions, types, and code snippets instead of grep in exec.","parameters":{"type":"object","properties":{"query":{"type":"string"},"path":{"type":"string"}},"required":["query"]}}},
@@ -268,9 +268,55 @@ fn run_tool(
         }
         "edit_file" => {
             let rel = args["path"].as_str().unwrap_or("");
-            let old_text = args["old_text"].as_str().unwrap_or("");
-            let new_text = args["new_text"].as_str().unwrap_or("");
-            harness_edit_file(cwd, life_dir, rel, old_text, new_text)
+            if let Some(edits_arr) = args.get("edits").and_then(|v| v.as_array())
+                && !edits_arr.is_empty()
+            {
+                let mut results = Vec::with_capacity(edits_arr.len());
+                for (i, item) in edits_arr.iter().enumerate() {
+                    let old_text = item["old_text"]
+                        .as_str()
+                        .or_else(|| item["old_string"].as_str())
+                        .or_else(|| item["target"].as_str())
+                        .unwrap_or("");
+                    let new_text = item["new_text"]
+                        .as_str()
+                        .or_else(|| item["new_string"].as_str())
+                        .or_else(|| item["replacement"].as_str())
+                        .unwrap_or("");
+                    match harness_edit_file(cwd, life_dir, rel, old_text, new_text) {
+                        Ok(msg) => results.push(format!("#{}: {}", i + 1, msg)),
+                        Err(e) => {
+                            return Err(io::Error::new(
+                                e.kind(),
+                                format!(
+                                    "Batch edit #{} failed ({} previous succeeded): {}",
+                                    i + 1,
+                                    results.len(),
+                                    e
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Ok(format!(
+                    "Applied {} edits to {}:\n{}",
+                    results.len(),
+                    rel,
+                    results.join("\n")
+                ))
+            } else {
+                let old_text = args["old_text"]
+                    .as_str()
+                    .or_else(|| args["old_string"].as_str())
+                    .or_else(|| args["target"].as_str())
+                    .unwrap_or("");
+                let new_text = args["new_text"]
+                    .as_str()
+                    .or_else(|| args["new_string"].as_str())
+                    .or_else(|| args["replacement"].as_str())
+                    .unwrap_or("");
+                harness_edit_file(cwd, life_dir, rel, old_text, new_text)
+            }
         }
         "read_file" => {
             let rel = args["path"].as_str().unwrap_or("").trim();

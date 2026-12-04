@@ -153,16 +153,43 @@ pub fn render_fs_card(trace: &ToolTrace, _is_streaming: bool) -> AnyElement {
                 .into_any_element()
         }
         "edit_file" => {
-            let old_text = args
-                .get("old_text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let new_text = args
-                .get("new_text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            if let Some(arr) = args.get("edits").and_then(|v| v.as_array()) {
+                for item in arr {
+                    let old_t = item
+                        .get("old_text")
+                        .or_else(|| item.get("old_string"))
+                        .or_else(|| item.get("target"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let new_t = item
+                        .get("new_text")
+                        .or_else(|| item.get("new_string"))
+                        .or_else(|| item.get("replacement"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    pairs.push((old_t, new_t));
+                }
+            }
+            if pairs.is_empty() {
+                let old_text = args
+                    .get("old_text")
+                    .or_else(|| args.get("old_string"))
+                    .or_else(|| args.get("target"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let new_text = args
+                    .get("new_text")
+                    .or_else(|| args.get("new_string"))
+                    .or_else(|| args.get("replacement"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                pairs.push((old_text, new_text));
+            }
 
             v_flex()
                 .w_full()
@@ -198,7 +225,7 @@ pub fn render_fs_card(trace: &ToolTrace, _is_streaming: bool) -> AnyElement {
                                 .child(path),
                         ),
                 )
-                .child(
+                .children(pairs.into_iter().map(|(old_text, new_text)| {
                     v_flex()
                         .gap_1()
                         .child(
@@ -218,8 +245,8 @@ pub fn render_fs_card(trace: &ToolTrace, _is_streaming: bool) -> AnyElement {
                                 .text_size(rems(0.72))
                                 .text_color(COLOR_ACCENT_GREEN)
                                 .child(format!("+ {new_text}")),
-                        ),
-                )
+                        )
+                }))
                 .into_any_element()
         }
         "delete_file" => {

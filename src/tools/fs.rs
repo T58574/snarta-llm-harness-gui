@@ -287,32 +287,64 @@ pub fn harness_edit_file(
             ));
         }
 
-        // Tolerant match 2: whitespace/indentation tolerant line sequence match
+        // Tolerant match 2: whitespace/indentation tolerant line sequence match (preserving blank lines)
         let file_lines: Vec<&str> = file_content.lines().collect();
-        let old_lines: Vec<&str> = old_text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
+        let old_lines_raw: Vec<&str> = old_text.lines().map(str::trim).collect();
+        // Trim leading/trailing empty lines from old_text so minor boundary newlines don't break match
+        let trim_start = old_lines_raw
+            .iter()
+            .position(|l| !l.is_empty())
+            .unwrap_or(0);
+        let trim_end = old_lines_raw
+            .iter()
+            .rposition(|l| !l.is_empty())
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        let old_lines = &old_lines_raw[trim_start..trim_end];
 
         if !old_lines.is_empty() {
-            let mut match_starts = Vec::new();
+            let mut match_ranges: Vec<(usize, usize)> = Vec::new();
+            // Pass A: line-by-line trimmed match (including internal blank lines)
             for i in 0..=file_lines.len().saturating_sub(old_lines.len()) {
-                let mut matched = true;
-                for (j, old_l) in old_lines.iter().enumerate() {
-                    if file_lines[i + j].trim() != *old_l {
-                        matched = false;
-                        break;
-                    }
-                }
-                if matched {
-                    match_starts.push(i);
+                if old_lines
+                    .iter()
+                    .enumerate()
+                    .all(|(j, old_l)| file_lines[i + j].trim() == *old_l)
+                {
+                    match_ranges.push((i, i + old_lines.len()));
                 }
             }
 
-            if match_starts.len() == 1 {
-                let start_line = match_starts[0];
-                let end_line = start_line + old_lines.len();
+            // Pass B: if blank-line count differed, match non-empty lines while skipping blank lines in both
+            if match_ranges.is_empty() {
+                let non_empty_old: Vec<&str> = old_lines
+                    .iter()
+                    .copied()
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if !non_empty_old.is_empty() {
+                    let non_empty_file: Vec<(usize, &str)> = file_lines
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, l)| (idx, l.trim()))
+                        .filter(|(_, l)| !l.is_empty())
+                        .collect();
+                    for i in 0..=non_empty_file.len().saturating_sub(non_empty_old.len()) {
+                        if non_empty_old
+                            .iter()
+                            .enumerate()
+                            .all(|(j, old_l)| non_empty_file[i + j].1 == *old_l)
+                        {
+                            let start_line = non_empty_file[i].0;
+                            let end_line = non_empty_file[i + non_empty_old.len() - 1].0 + 1;
+                            match_ranges.push((start_line, end_line));
+                        }
+                    }
+                }
+            }
+
+            if match_ranges.len() == 1 {
+                let (start_line, end_line) = match_ranges[0];
                 let le = if file_content.contains("\r\n") {
                     "\r\n"
                 } else {
@@ -339,12 +371,12 @@ pub fn harness_edit_file(
                     end_line,
                     target.display()
                 ));
-            } else if match_starts.len() > 1 {
+            } else if match_ranges.len() > 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
                         "OLD_STRING_NOT_UNIQUE: found {} line-trimmed occurrences in {}. Please provide more surrounding lines.",
-                        match_starts.len(),
+                        match_ranges.len(),
                         target.display()
                     ),
                 ));

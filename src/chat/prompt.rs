@@ -162,6 +162,7 @@ pub fn build_system_prompt(
           * `glob_files` — glob file search (e.g. `**/*.rs`), returns paths, line counts, sizes.\n\
           * `grep_files` — fast text search via ripgrep.\n\
           * `read_file` — read specific lines.\n\
+        - Modifying existing files (patching): ALWAYS inspect the relevant lines first using `grep_files` / `read_file` (you do NOT see previous `write_file` contents in history), then apply targeted patches with `edit_file` (supports single `old_text`/`new_text` or an `edits` array for multiple patches). Never rewrite an entire existing file with `write_file` unless the user explicitly asks for a full rewrite.\n\
         - On Windows `exec` runs directly inside native PowerShell (`powershell.exe`). Do not wrap commands with `powershell -Command ...`; use `;` instead of `&&`.",
         now_str,
         cwd.display()
