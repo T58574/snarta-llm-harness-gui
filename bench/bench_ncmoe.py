@@ -36,7 +36,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from mmlu_dataset import find_matching_mtp_layer
+BENCH_DIR = Path(__file__).resolve().parent
+if str(BENCH_DIR) not in sys.path:
+    sys.path.insert(0, str(BENCH_DIR))
+
+from lib.mmlu_dataset import find_matching_mtp_layer
+from lib.reasoning import resolve_reasoning_args
 
 # Regex patterns for parsing llama-server stderr/stdout log lines
 PROMPT_EVAL_RE = re.compile(
@@ -444,6 +449,12 @@ def run_benchmark(args: argparse.Namespace) -> None:
         print("MTP Drafter: None (standard autoregressive generation)")
     print("=" * 80, flush=True)
 
+    reasoning_args, effective_effort, reasoning_note = resolve_reasoning_args(
+        args.reasoning, args.reasoning_effort, model_path=model_path
+    )
+    if reasoning_note:
+        print(f"Notice: {reasoning_note}")
+
     # Base server arguments
     base_args = [
         str(server_path),
@@ -451,9 +462,7 @@ def run_benchmark(args: argparse.Namespace) -> None:
         "--host", args.host,
         "--port", str(args.port),
         "--jinja",
-        "--reasoning-format", "auto",
-        "--reasoning", args.reasoning,
-        "--reasoning-effort", args.reasoning_effort,
+        *reasoning_args,
         "-c", str(args.ctx),
         "-ngl", str(args.ngl),
         "-b", str(args.batch),
@@ -868,14 +877,14 @@ def parse_arguments() -> argparse.Namespace:
         "--reasoning",
         type=str,
         default="on",
-        choices=["on", "off"],
-        help="Reasoning flag (--reasoning)",
+        choices=["on", "off", "auto"],
+        help="Reasoning flag (--reasoning: on, off, auto; default: on)",
     )
     parser.add_argument(
         "--reasoning-effort",
         type=str,
-        default="xhigh",
-        help="Reasoning effort level (--reasoning-effort)",
+        default="auto",
+        help="Reasoning effort level (auto, low, medium, high, xhigh; default: auto)",
     )
     parser.add_argument(
         "--host",

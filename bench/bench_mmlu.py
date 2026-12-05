@@ -38,7 +38,7 @@ BENCH_DIR = Path(__file__).resolve().parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
-from mmlu_dataset import (
+from lib.mmlu_dataset import (
     MmluQuestion,
     SingleQuestionEval,
     download_official_mmlu,
@@ -47,6 +47,7 @@ from mmlu_dataset import (
     is_cyrillic,
     load_dataset,
 )
+from lib.reasoning import resolve_reasoning_args
 
 # Optimal -ncmoe concurrency empirically discovered in Snarta sweeps
 NCMOE_OPTIMAL_MAP: Dict[str, int] = {
@@ -491,7 +492,7 @@ def save_benchmark_artifacts(
     dash_file = None
     if not no_plots:
         try:
-            from mmlu_plot import generate_html_dashboard, try_generate_matplotlib_charts
+            from lib.mmlu_plot import generate_html_dashboard, try_generate_matplotlib_charts
             dash_file = output_dir / f"{base_filename}_dashboard.html"
             generate_html_dashboard(json_data, dash_file)
             png_file = output_dir / f"{base_filename}_chart.png"
@@ -586,15 +587,22 @@ def run_benchmark(args: argparse.Namespace) -> None:
             else:
                 opt_ncmoe = int(args.ncmoe)
 
+            reasoning_args, _, reasoning_note = resolve_reasoning_args(
+                args.reasoning,
+                args.reasoning_effort,
+                model_path=m_path,
+                reasoning_format=args.reasoning_format,
+            )
+            if reasoning_note:
+                print(f"  Notice: {reasoning_note}")
+
             cmd = [
                 str(server_path),
                 "-m", str(m_path),
                 "--host", args.host,
                 "--port", str(args.port),
                 "--jinja",
-                "--reasoning-format", args.reasoning_format,
-                "--reasoning", args.reasoning,
-                "--reasoning-effort", args.reasoning_effort,
+                *reasoning_args,
                 "-c", str(args.ctx),
                 "-ngl", str(args.ngl),
                 "-b", str(args.batch),
@@ -692,9 +700,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("-b", "--batch", type=int, default=2048, help="Batch size (default: 2048)")
     p.add_argument("-ub", "--ubatch", type=int, default=512, help="Microbatch size (default: 512)")
     p.add_argument("--max-tokens", type=int, default=256, help="Max output tokens per question (default: 256)")
-    p.add_argument("--reasoning", default="off", help="Reasoning mode: off or on (default: off)")
+    p.add_argument("--reasoning", default="off", choices=["off", "on", "auto"], help="Reasoning mode: off, on, or auto (default: off)")
     p.add_argument("--reasoning-format", default="auto", help="Reasoning format (default: auto)")
-    p.add_argument("--reasoning-effort", default="none", help="Reasoning effort: none, low, medium, high (default: none)")
+    p.add_argument("--reasoning-effort", default="auto", help="Reasoning effort: auto, low, medium, high, xhigh (default: auto)")
     p.add_argument("--kv-type", default="q8_0", help="KV cache quantization (default: q8_0)")
     p.add_argument("--load-mode", default="mlock", help="Model load mode (default: mlock)")
     p.add_argument("--fa", default="on", help="Flash attention (default: on)")

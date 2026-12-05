@@ -14,11 +14,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-BENCH_DIR = Path(__file__).resolve().parent
+BENCH_DIR = Path(__file__).resolve().parent.parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
-from tui_ui import (
+from lib.tui_ui import (
     Colors,
     CompletionState,
     LiveState,
@@ -45,7 +45,7 @@ def run_mock_benchmark(
     mock_questions: List[tuple] = []
     if dataset_path:
         try:
-            from mmlu_dataset import load_dataset
+            from lib.mmlu_dataset import load_dataset
             loaded = load_dataset(dataset_path=dataset_path)
             if loaded:
                 sample_qs = loaded[:8] if len(loaded) > 8 else loaded
@@ -195,7 +195,7 @@ def run_mock_benchmark(
 
     # Generate HTML Dashboard
     try:
-        from mmlu_plot import generate_html_dashboard
+        from lib.mmlu_plot import generate_html_dashboard
         generate_html_dashboard(report_payload, dash_path)
     except Exception:
         dash_path = None

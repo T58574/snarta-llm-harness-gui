@@ -193,6 +193,7 @@ mod tests {
             nextn_predict_layers: 1,
             supports_reasoning: true,
             reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
+            supported_reasoning_efforts: None,
         }
     }
 

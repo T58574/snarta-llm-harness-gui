@@ -407,7 +407,13 @@ impl AppState {
                 .build_turn_messages(&self.paths, &self.cfg, self.vram.active_ctx);
         self.workspace.used_ctx = used_toks;
 
-        let settings = self.settings_for_active();
+        let mut settings = self.settings_for_active();
+        settings.reasoning_effort = crate::gguf::resolve_reasoning_effort(
+            &settings.reasoning_effort,
+            self.active_model_meta
+                .as_ref()
+                .and_then(|m| m.supported_reasoning_efforts.as_deref()),
+        );
         let (host, port) = self.current_endpoint();
         let api_key = self.current_api_key();
         let agent_config = crate::chat::engine::AgentConfig {

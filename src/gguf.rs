@@ -31,6 +31,7 @@ pub struct GgufMeta {
     pub nextn_predict_layers: u32,
     pub supports_reasoning: bool,
     pub reasoning_mode: ReasoningMode,
+    pub supported_reasoning_efforts: Option<Vec<String>>,
 }
 
 impl GgufMeta {
@@ -103,6 +104,7 @@ pub fn scan_models_dir(models_dir: &Path) -> io::Result<Vec<GgufMeta>> {
                         nextn_predict_layers: 0,
                         supports_reasoning: reasoning_mode != ReasoningMode::None,
                         reasoning_mode,
+                        supported_reasoning_efforts: None,
                     }
                 }
             };
@@ -217,6 +219,7 @@ pub fn parse_gguf_reader<R: Read>(
     };
     let reasoning_mode = detect_reasoning_mode(chat_template, &arch, file_name);
     let supports_reasoning = reasoning_mode != ReasoningMode::None;
+    let supported_reasoning_efforts = detect_supported_reasoning_efforts(chat_template);
     Ok(GgufMeta {
         file_name: file_name.to_string(),
         path,
@@ -231,6 +234,7 @@ pub fn parse_gguf_reader<R: Read>(
         nextn_predict_layers,
         supports_reasoning,
         reasoning_mode,
+        supported_reasoning_efforts,
     })
 }
 
@@ -256,11 +260,13 @@ pub fn detect_reasoning_mode(
     let arch_lower = arch.to_ascii_lowercase();
     let name_lower = file_name.to_ascii_lowercase();
     if arch_lower.contains("qwen3")
+        || arch_lower.contains("qwen4")
         || arch_lower.contains("deepseek")
         || arch_lower.contains("gemma4")
         || name_lower.contains("think")
         || name_lower.contains("-r1")
         || name_lower.contains("qwen3")
+        || name_lower.contains("qwen4")
         || name_lower.contains("gemma-4")
         || name_lower.contains("gemma4")
     {
@@ -268,6 +274,98 @@ pub fn detect_reasoning_mode(
     } else {
         ReasoningMode::None
     }
+}
+
+/// Extracts an explicit allow-list of `reasoning_effort` values from a Jinja chat template
+/// (e.g. Qwen4's `reasoning_effort not in ('xhigh', 'high', 'low', 'off')`).
+pub fn detect_supported_reasoning_efforts(chat_template: Option<&str>) -> Option<Vec<String>> {
+    let tpl = chat_template?;
+    let mut rest = tpl;
+    while let Some(idx) = rest.find("reasoning_effort") {
+        let after = &rest[idx + "reasoning_effort".len()..];
+        let trimmed = after.trim_start();
+        let after_op = if let Some(s) = trimmed.strip_prefix("not") {
+            s.trim_start().strip_prefix("in")
+        } else {
+            trimmed.strip_prefix("in")
+        };
+        if let Some(after_in) = after_op {
+            let after_in = after_in.trim_start();
+            let close_delim = match after_in.chars().next() {
+                Some('(') => Some(')'),
+                Some('[') => Some(']'),
+                _ => None,
+            };
+            if let Some(close) = close_delim
+                && let Some(end_idx) = after_in[1..].find(close)
+            {
+                let inner = &after_in[1..1 + end_idx];
+                let values = parse_quoted_tokens(inner);
+                if !values.is_empty() {
+                    return Some(values);
+                }
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+fn parse_quoted_tokens(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let q = bytes[i];
+        if q == b'\'' || q == b'"' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            if i < bytes.len() {
+                let token = s[start..i].trim();
+                if !token.is_empty() {
+                    out.push(token.to_ascii_lowercase());
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Maps a requested `reasoning_effort` onto the closest value accepted by the model's
+/// chat template (if the template restricts the allowed set, e.g. Qwen4 omitting `"medium"`).
+pub fn resolve_reasoning_effort(requested: &str, supported: Option<&[String]>) -> String {
+    let req = requested.trim().to_ascii_lowercase();
+    if req.is_empty() || req == "off" {
+        return "off".to_string();
+    }
+    let Some(allowed) = supported.filter(|list| !list.is_empty()) else {
+        return req;
+    };
+    if allowed.iter().any(|v| v == &req) {
+        return req;
+    }
+    let fallback_order: &[&str] = match req.as_str() {
+        "xhigh" => &["xhigh", "high", "medium", "low", "minimal"],
+        "high" => &["high", "xhigh", "medium", "low", "minimal"],
+        "medium" => &["medium", "high", "low", "xhigh", "minimal"],
+        "low" => &["low", "minimal", "medium", "high", "xhigh"],
+        "minimal" => &["minimal", "low", "medium", "high", "xhigh"],
+        _ => &["high", "medium", "low", "xhigh", "minimal"],
+    };
+    for cand in fallback_order {
+        if allowed.iter().any(|v| v == cand) {
+            return (*cand).to_string();
+        }
+    }
+    allowed
+        .iter()
+        .find(|v| v.as_str() != "off")
+        .cloned()
+        .unwrap_or(req)
 }
 
 fn bad_gguf(msg: &'static str) -> io::Error {
@@ -446,5 +544,17 @@ mod tests {
             detect_reasoning_mode(None, "gemma4", "gemma-4-26B-A4B-it-Q8_0.gguf"),
             ReasoningMode::Toggleable
         );
+    }
+
+    #[test]
+    fn detects_and_resolves_qwen4_reasoning_efforts() {
+        let qwen4_tpl = "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}\n{{- raise_exception('Unexpected reasoning effort') -}}{%- endif -%}";
+        let supported = detect_supported_reasoning_efforts(Some(qwen4_tpl)).unwrap();
+        assert_eq!(supported, vec!["xhigh", "high", "low", "off"]);
+        assert_eq!(resolve_reasoning_effort("medium", Some(&supported)), "high");
+        assert_eq!(resolve_reasoning_effort("low", Some(&supported)), "low");
+        assert_eq!(resolve_reasoning_effort("xhigh", Some(&supported)), "xhigh");
+        assert_eq!(resolve_reasoning_effort("off", Some(&supported)), "off");
+        assert_eq!(resolve_reasoning_effort("medium", None), "medium");
     }
 }

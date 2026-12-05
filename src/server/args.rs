@@ -26,14 +26,18 @@ pub fn build_server_args(
         "auto".to_string(),
     ];
 
-    if settings.reasoning_effort == "off" {
+    let effective_effort = crate::gguf::resolve_reasoning_effort(
+        &settings.reasoning_effort,
+        meta.and_then(|m| m.supported_reasoning_efforts.as_deref()),
+    );
+    if effective_effort == "off" {
         args.push("--reasoning".to_string());
         args.push("off".to_string());
     } else {
         args.push("--reasoning".to_string());
         args.push("on".to_string());
         args.push("--reasoning-effort".to_string());
-        args.push(settings.reasoning_effort.clone());
+        args.push(effective_effort);
     }
 
     if settings.reasoning_preserve {
@@ -431,6 +435,7 @@ mod tests {
             nextn_predict_layers: 1,
             supports_reasoning: true,
             reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
+            supported_reasoning_efforts: None,
         };
         let args = build_server_args(
             Path::new("m.gguf"),
@@ -568,6 +573,7 @@ mod tests {
             nextn_predict_layers: 1,
             supports_reasoning: true,
             reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
+            supported_reasoning_efforts: None,
         };
         let args = build_server_args(
             Path::new("Qwen4-35B-A3B.gguf"),
@@ -644,5 +650,46 @@ mod tests {
                 "forbidden token leaked into args: {forbidden} -> {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn maps_unsupported_reasoning_effort_for_qwen4_template() {
+        let srv = ServerConfig::default();
+        let settings = ModelSettings {
+            reasoning_effort: "medium".to_string(),
+            ..Default::default()
+        };
+        let meta = GgufMeta {
+            file_name: "Qwen4-35B-A3B-Q4_K_M.gguf".to_string(),
+            path: PathBuf::from("Qwen4-35B-A3B-Q4_K_M.gguf"),
+            total_size_bytes: 1000,
+            quant_label: "Q4_K_M".to_string(),
+            architecture: "qwen4exp".to_string(),
+            block_count: 41,
+            kv_layer_count: 10,
+            head_count_kv: 2,
+            head_dim: 256,
+            context_length: 1048576,
+            nextn_predict_layers: 1,
+            supports_reasoning: true,
+            reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
+            supported_reasoning_efforts: Some(vec![
+                "xhigh".to_string(),
+                "high".to_string(),
+                "low".to_string(),
+                "off".to_string(),
+            ]),
+        };
+        let args = build_server_args(
+            Path::new("Qwen4-35B-A3B-Q4_K_M.gguf"),
+            &srv,
+            &settings,
+            Some(&meta),
+            None,
+            None,
+        );
+        assert!(args.windows(2).any(|w| w == ["--reasoning", "on"]));
+        assert!(args.windows(2).any(|w| w == ["--reasoning-effort", "high"]));
+        assert!(!args.windows(2).any(|w| w == ["--reasoning-effort", "medium"]));
     }
 }

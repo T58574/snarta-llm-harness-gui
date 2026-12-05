@@ -30,12 +30,13 @@ REPO_ROOT = BENCH_DIR.parent
 if str(BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(BENCH_DIR))
 
-from mock_runner import run_mock_benchmark
-from mmlu_dataset import (
+from lib.mock_runner import run_mock_benchmark
+from lib.mmlu_dataset import (
     DatasetInfo,
     scan_available_datasets,
 )
-from tui_ui import (
+from lib.reasoning import resolve_reasoning_args
+from lib.tui_ui import (
     Colors,
     CompletionState,
     HARDCORE_CATEGORIES,
@@ -320,7 +321,7 @@ def run_benchmark_controller(
             save_benchmark_artifacts,
             send_chat_completion,
         )
-        from mmlu_dataset import (
+        from lib.mmlu_dataset import (
             SingleQuestionEval,
             extract_predicted_choice,
             find_matching_mtp_layer,
@@ -375,8 +376,9 @@ def run_benchmark_controller(
 
     max_tokens = state.max_tokens_options[state.max_tokens_idx]
     ctx_val = state.ctx_options[state.ctx_idx]
-    reasoning_mode = state.reasoning_options[state.reasoning_idx]
-    reasoning_effort = "none" if reasoning_mode == "off" else "medium"
+    reasoning_setting = state.reasoning_options[state.reasoning_idx]
+    reasoning_mode = "off" if reasoning_setting == "off" else "on"
+    reasoning_effort = "auto" if reasoning_setting in ("off", "auto") else reasoning_setting
 
     for m_idx, m_name in enumerate(selected_names):
         if aborted:
@@ -433,15 +435,19 @@ def run_benchmark_controller(
         sys.stdout.write(render_live_view(live) + "\n")
         sys.stdout.flush()
 
+        reasoning_args, _, reasoning_note = resolve_reasoning_args(
+            reasoning_mode, reasoning_effort, model_path=m_path
+        )
+        if reasoning_note:
+            live.recent_logs.append(reasoning_note)
+
         cmd = [
             str(server_path),
             "-m", str(m_path),
             "--host", "127.0.0.1",
             "--port", "8089",
             "--jinja",
-            "--reasoning-format", "auto",
-            "--reasoning", reasoning_mode,
-            "--reasoning-effort", reasoning_effort,
+            *reasoning_args,
             "-c", str(ctx_val),
             "-ngl", "99",
             "-b", "2048",

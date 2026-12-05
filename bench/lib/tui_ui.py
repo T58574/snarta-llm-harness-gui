@@ -291,7 +291,9 @@ class MenuState:
     ])
     ncmoe_idx: int = 0
 
-    reasoning_options: List[str] = field(default_factory=lambda: ["off", "on"])
+    reasoning_options: List[str] = field(default_factory=lambda: [
+        "off", "auto", "low", "medium", "high", "xhigh"
+    ])
     reasoning_idx: int = 0
 
     mtp_options: List[str] = field(default_factory=lambda: ["off", "on"])
