@@ -109,6 +109,11 @@ pub fn load_image_file(path: &Path) -> io::Result<ImageAttachment> {
             "Unsupported image format. Allowed: PNG, JPG, WEBP, BMP, GIF.",
         ));
     }
+    let (bytes, mime) = if mime == "image/webp" {
+        transcode_webp_for_llama(&bytes)?
+    } else {
+        (bytes, mime)
+    };
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -123,6 +128,52 @@ pub fn load_image_file(path: &Path) -> io::Result<ImageAttachment> {
         size_bytes,
         base64,
     })
+}
+
+/// llama.cpp's `stb_image` decoder does not support WebP, so transcode WebP
+/// attachments in memory to PNG (or JPEG if PNG exceeds `MAX_IMAGE_BYTES`).
+fn transcode_webp_for_llama(bytes: &[u8]) -> io::Result<(Vec<u8>, &'static str)> {
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::WebP)
+        .or_else(|_| image::load_from_memory(bytes))
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to decode WebP image: {e}"),
+            )
+        })?;
+    let mut png_bytes = Vec::new();
+    img.write_to(&mut io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to encode WebP image as PNG: {e}"),
+            )
+        })?;
+    if png_bytes.len() <= MAX_IMAGE_BYTES {
+        return Ok((png_bytes, "image/png"));
+    }
+    let mut jpg_bytes = Vec::new();
+    img.to_rgb8()
+        .write_to(
+            &mut io::Cursor::new(&mut jpg_bytes),
+            image::ImageFormat::Jpeg,
+        )
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to encode WebP image as JPEG: {e}"),
+            )
+        })?;
+    if jpg_bytes.len() > MAX_IMAGE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Transcoded WebP image exceeds 20 MB limit: {} bytes",
+                jpg_bytes.len()
+            ),
+        ));
+    }
+    Ok((jpg_bytes, "image/jpeg"))
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -531,5 +582,31 @@ mod tests {
         let bmp = dib_to_bmp(&dib).unwrap();
         assert_eq!(&bmp[0..2], b"BM");
         assert_eq!(bmp.len(), 54);
+    }
+
+    #[test]
+    fn transcodes_webp_file_to_png_data_url() {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([12, 34, 56, 255]));
+        let mut webp_bytes = Vec::new();
+        img.write_to(
+            &mut io::Cursor::new(&mut webp_bytes),
+            image::ImageFormat::WebP,
+        )
+        .unwrap();
+        assert_eq!(detect_mime(Path::new("sample.webp"), &webp_bytes), "image/webp");
+
+        let tmp = std::env::temp_dir().join(format!(
+            "snarta_test_webp_{}_{}.webp",
+            std::process::id(),
+            now_ts()
+        ));
+        fs::write(&tmp, &webp_bytes).unwrap();
+        let attachment = load_image_file(&tmp).unwrap();
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(attachment.mime_type, "image/png");
+        assert!(attachment.data_url().starts_with("data:image/png;base64,"));
+        // PNG signature "\x89PNG\r\n\x1a\n" base64-encodes starting with "iVBORw0KGgo"
+        assert!(attachment.base64.starts_with("iVBORw0KGgo"));
     }
 }
