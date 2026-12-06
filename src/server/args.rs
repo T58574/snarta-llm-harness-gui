@@ -143,6 +143,39 @@ pub fn build_server_args(
         args.push("draft-mtp".to_string());
     }
 
+    if let Some(raw_lora) = settings.lora.as_deref().map(str::trim)
+        && !raw_lora.is_empty()
+        && !matches!(raw_lora, "none" | "off" | "false")
+    {
+        let mut plain_loras = Vec::new();
+        let mut scaled_loras = Vec::new();
+        for entry in raw_lora.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let (file_part, scale_part) = split_lora_scale(entry);
+            let p = Path::new(file_part);
+            let resolved = if p.is_absolute() {
+                p.to_path_buf()
+            } else if let Some(parent) = model_path.parent() {
+                parent.join(p)
+            } else {
+                p.to_path_buf()
+            };
+            let resolved_str = resolved.to_string_lossy().into_owned();
+            if let Some(scale) = scale_part {
+                scaled_loras.push(format!("{resolved_str}:{scale}"));
+            } else {
+                plain_loras.push(resolved_str);
+            }
+        }
+        if !plain_loras.is_empty() {
+            args.push("--lora".to_string());
+            args.push(plain_loras.join(","));
+        }
+        if !scaled_loras.is_empty() {
+            args.push("--lora-scaled".to_string());
+            args.push(scaled_loras.join(","));
+        }
+    }
+
     // Auto-detect optimal -ncmoe for MoE models (e.g. Gemma 4 A4B) if not overridden
     if !settings.extra_args.contains("-ncmoe") {
         let model_fname = model_path
@@ -233,6 +266,40 @@ pub fn list_matching_aux_gguf(models_dir: &Path, keyword: &str) -> Vec<String> {
     }
     files.sort();
     files
+}
+
+pub fn list_lora_gguf(models_dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(models_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && let Some(ext) = path.extension()
+                && ext.eq_ignore_ascii_case("gguf")
+                && crate::gguf::is_lora_gguf(&path)
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+            {
+                files.push(name.to_string());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn split_lora_scale(entry: &str) -> (&str, Option<&str>) {
+    if let Some((path_part, scale_part)) = entry.rsplit_once(':') {
+        let scale_trimmed = scale_part.trim();
+        if !path_part.is_empty()
+            && !scale_trimmed.is_empty()
+            && !scale_trimmed.contains('/')
+            && !scale_trimmed.contains('\\')
+            && scale_trimmed.parse::<f32>().is_ok()
+        {
+            return (path_part.trim(), Some(scale_trimmed));
+        }
+    }
+    (entry, None)
 }
 
 pub fn find_matching_mmproj(model_path: &Path) -> Option<std::path::PathBuf> {
@@ -363,6 +430,9 @@ pub fn format_launch_params(s: &ModelSettings, ctx: u32) -> String {
     if let Some(ref mtp) = s.mtp {
         parts.push(format!("mtp=\"{mtp}\""));
     }
+    if let Some(ref lora) = s.lora {
+        parts.push(format!("lora=\"{lora}\""));
+    }
     if !s.extra_args.trim().is_empty() {
         parts.push(format!("extra_args=\"{}\"", s.extra_args.trim()));
     }
@@ -383,6 +453,7 @@ pub fn launch_params_changed(a: &ModelSettings, b: &ModelSettings) -> bool {
         || a.reasoning_preserve != b.reasoning_preserve
         || a.mmproj != b.mmproj
         || a.mtp != b.mtp
+        || a.lora != b.lora
         || a.extra_args != b.extra_args
 }
 
@@ -691,5 +762,70 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--reasoning", "on"]));
         assert!(args.windows(2).any(|w| w == ["--reasoning-effort", "high"]));
         assert!(!args.windows(2).any(|w| w == ["--reasoning-effort", "medium"]));
+    }
+
+    #[test]
+    fn builds_lora_and_lora_scaled_args() {
+        let srv = ServerConfig::default();
+        let settings = ModelSettings {
+            lora: Some("qwen4-35b-a3b-multilingual-fix.gguf".to_string()),
+            ..Default::default()
+        };
+        let args = build_server_args(
+            Path::new("models/Qwen4-35B-A3B-Q4_K_M.gguf"),
+            &srv,
+            &settings,
+            None,
+            None,
+            None,
+        );
+        let expected = Path::new("models")
+            .join("qwen4-35b-a3b-multilingual-fix.gguf")
+            .to_string_lossy()
+            .into_owned();
+        assert!(args.windows(2).any(|w| w == ["--lora", expected.as_str()]));
+
+        let scaled_settings = ModelSettings {
+            lora: Some("a.gguf, b.gguf:0.8".to_string()),
+            ..Default::default()
+        };
+        let scaled_args = build_server_args(
+            Path::new("models/Qwen4-35B-A3B-Q4_K_M.gguf"),
+            &srv,
+            &scaled_settings,
+            None,
+            None,
+            None,
+        );
+        let expected_a = Path::new("models")
+            .join("a.gguf")
+            .to_string_lossy()
+            .into_owned();
+        let expected_b = format!(
+            "{}:0.8",
+            Path::new("models").join("b.gguf").to_string_lossy()
+        );
+        assert!(
+            scaled_args
+                .windows(2)
+                .any(|w| w == ["--lora", expected_a.as_str()])
+        );
+        assert!(
+            scaled_args
+                .windows(2)
+                .any(|w| w == ["--lora-scaled", expected_b.as_str()])
+        );
+    }
+
+    #[test]
+    fn split_lora_scale_handles_windows_drive_letter() {
+        assert_eq!(
+            split_lora_scale(r"C:\models\fix.gguf"),
+            (r"C:\models\fix.gguf", None)
+        );
+        assert_eq!(
+            split_lora_scale(r"C:\models\fix.gguf:0.75"),
+            (r"C:\models\fix.gguf", Some("0.75"))
+        );
     }
 }

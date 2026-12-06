@@ -274,6 +274,8 @@ pub struct ModelSettings {
     pub mmproj: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lora: Option<String>,
     pub extra_args: String,
 }
 
@@ -299,6 +301,7 @@ impl Default for ModelSettings {
             reasoning_preserve: false,
             mmproj: None,
             mtp: None,
+            lora: None,
             extra_args: String::new(),
         }
     }

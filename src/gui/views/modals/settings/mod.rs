@@ -48,6 +48,7 @@ pub struct SettingsState {
     pub reasoning_preserve: bool,
     pub mmproj_mode: String,
     pub mtp_mode: String,
+    pub lora_mode: String,
     pub search_provider: String,
 }
 
@@ -84,6 +85,7 @@ pub struct SettingsModal {
     pub ubatch_input: Entity<InputState>,
     pub mmproj_input: Entity<InputState>,
     pub mtp_input: Entity<InputState>,
+    pub lora_input: Entity<InputState>,
     pub extra_args_input: Entity<InputState>,
 
     // Server
@@ -118,6 +120,7 @@ impl SettingsModal {
 
         let (mmproj_mode, mmproj_file) = split_aux_mode(ms.mmproj.as_deref(), "none");
         let (mtp_mode, mtp_file) = split_aux_mode(ms.mtp.as_deref(), "auto");
+        let (lora_mode, lora_file) = split_aux_mode(ms.lora.as_deref(), "none");
 
         let shared = Rc::new(RefCell::new(SettingsState {
             current_tab: SettingsTab::General,
@@ -135,6 +138,7 @@ impl SettingsModal {
             reasoning_preserve: ms.reasoning_preserve,
             mmproj_mode,
             mtp_mode,
+            lora_mode,
             search_provider: cfg.search.provider.clone(),
         }));
 
@@ -175,6 +179,7 @@ impl SettingsModal {
             ubatch_input: new_inp(ms.ubatch.to_string(), window, cx),
             mmproj_input: new_inp(mmproj_file, window, cx),
             mtp_input: new_inp(mtp_file, window, cx),
+            lora_input: new_inp(lora_file, window, cx),
             extra_args_input: new_inp(ms.extra_args, window, cx),
             host_input: new_inp(cfg.server.host.clone(), window, cx),
             port_input: new_inp(cfg.server.port.to_string(), window, cx),

@@ -18,6 +18,7 @@ fn settings_tabs_and_state_defaults() {
         reasoning_preserve: false,
         mmproj_mode: "none".to_string(),
         mtp_mode: "auto".to_string(),
+        lora_mode: "none".to_string(),
         search_provider: "cascade".to_string(),
     };
     assert_eq!(state.current_tab, SettingsTab::General);

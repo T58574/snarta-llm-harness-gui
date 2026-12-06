@@ -41,6 +41,7 @@ impl SettingsModal {
             reasoning_preserve,
             mmproj_mode,
             mtp_mode,
+            lora_mode,
         ) = {
             let s = self.shared.borrow();
             (
@@ -54,6 +55,7 @@ impl SettingsModal {
                 s.reasoning_preserve,
                 s.mmproj_mode.clone(),
                 s.mtp_mode.clone(),
+                s.lora_mode.clone(),
             )
         };
 
@@ -87,6 +89,7 @@ impl SettingsModal {
                 prompt_cache,
                 &mmproj_mode,
                 &mtp_mode,
+                &lora_mode,
                 &models_dir,
                 state_entity,
                 cx,
@@ -468,6 +471,7 @@ impl SettingsModal {
         prompt_cache: bool,
         mmproj_mode: &str,
         mtp_mode: &str,
+        lora_mode: &str,
         models_dir: &std::path::Path,
         state_entity: &Entity<AppState>,
         cx: &App,
@@ -475,6 +479,7 @@ impl SettingsModal {
         let kv_types = ["f16", "q8_0", "q4_0"];
         let mmproj_files = crate::server::args::list_matching_aux_gguf(models_dir, "mmproj");
         let mtp_files = crate::server::args::list_matching_aux_gguf(models_dir, "mtp");
+        let lora_files = crate::server::args::list_lora_gguf(models_dir);
 
         v_flex()
             .gap_2p5()
@@ -605,6 +610,13 @@ impl SettingsModal {
                 |s| &mut s.mtp_mode,
                 cx,
             ))
+            .child(self.render_lora_selector(
+                lora_mode,
+                &lora_files,
+                &self.lora_input,
+                state_entity,
+                cx,
+            ))
             .child(Self::render_field(
                 "Дополнительные аргументы сервера",
                 "Произвольные флаги запуска, например -ncmoe 18",
@@ -678,6 +690,81 @@ impl SettingsModal {
                             let inp = input.clone();
                             let state_entity = state_entity.clone();
                             let btn = Button::new(format!("{id_prefix}-file-{fname}"))
+                                .with_size(Size::Small)
+                                .label(fname.clone())
+                                .on_click(move |_, window, cx| {
+                                    inp.update(cx, |s, cx| {
+                                        s.set_value(fname_clone.clone(), window, cx);
+                                    });
+                                    state_entity.update(cx, |_, cx| cx.notify());
+                                });
+                            if is_sel { btn.primary() } else { btn.outline() }
+                        })),
+                );
+            }
+            container = container.child(gpui_component::input::Input::new(input));
+        }
+
+        container.into_any_element()
+    }
+
+    fn render_lora_selector(
+        &self,
+        current_mode: &str,
+        available_files: &[String],
+        input: &Entity<gpui_component::input::InputState>,
+        state_entity: &Entity<AppState>,
+        cx: &App,
+    ) -> AnyElement {
+        let modes = [("none", "Выкл"), ("custom", "Выбор")];
+        let current_val = input.read(cx).value().trim().to_string();
+
+        let mut container = v_flex()
+            .gap_1p5()
+            .child(
+                div()
+                    .text_size(rems(0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(COLOR_TEXT_PRIMARY)
+                    .child("Адаптер LoRA"),
+            )
+            .child(
+                div()
+                    .text_size(rems(0.75))
+                    .text_color(COLOR_TEXT_MUTED)
+                    .child("Дополнительные слои LoRA (.gguf из папки models; можно несколько через запятую или с весом file.gguf:0.8)"),
+            )
+            .child(h_flex().gap_1p5().children(modes.iter().map(|(key, label)| {
+                let is_sel = if *key == "none" {
+                    current_mode == "none"
+                } else {
+                    current_mode != "none"
+                };
+                let key_str = (*key).to_string();
+                let shared = self.shared.clone();
+                let state_entity = state_entity.clone();
+                let btn = Button::new(format!("lora-mode-{key}"))
+                    .with_size(Size::Small)
+                    .label(*label)
+                    .on_click(move |_, _, cx| {
+                        shared.borrow_mut().lora_mode = key_str.clone();
+                        state_entity.update(cx, |_, cx| cx.notify());
+                    });
+                if is_sel { btn.primary() } else { btn.outline() }
+            })));
+
+        if current_mode != "none" {
+            if !available_files.is_empty() {
+                container = container.child(
+                    h_flex()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .children(available_files.iter().map(|fname| {
+                            let is_sel = current_val == *fname;
+                            let fname_clone = fname.clone();
+                            let inp = input.clone();
+                            let state_entity = state_entity.clone();
+                            let btn = Button::new(format!("lora-file-{fname}"))
                                 .with_size(Size::Small)
                                 .label(fname.clone())
                                 .on_click(move |_, window, cx| {

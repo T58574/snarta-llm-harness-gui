@@ -81,7 +81,8 @@ pub fn scan_models_dir(models_dir: &Path) -> io::Result<Vec<GgufMeta>> {
         let is_auxiliary = lower.contains("mmproj")
             || lower.contains("mtp")
             || lower.starts_with("mtp-")
-            || is_non_first_shard(&lower);
+            || is_non_first_shard(&lower)
+            || is_lora_gguf(path);
         if !is_auxiliary {
             let mut meta = match parse_gguf_file(path) {
                 Ok(m) => m,
@@ -160,6 +161,41 @@ fn sum_shard_sizes(first_path: &Path, all_files: &[PathBuf]) -> u64 {
         })
         .filter_map(|p| fs::metadata(p).ok().map(|m| m.len()))
         .sum()
+}
+
+pub fn is_lora_gguf(path: &Path) -> bool {
+    if let Ok(file) = File::open(path) {
+        let mut r = BufReader::new(file);
+        let mut magic = [0u8; 4];
+        if r.read_exact(&mut magic).is_ok()
+            && &magic == GGUF_MAGIC
+            && read_u32(&mut r).is_ok_and(|v| (2..=3).contains(&v))
+            && read_u64(&mut r).is_ok()
+            && let Ok(kv_count) = read_u64(&mut r)
+        {
+            for _ in 0..kv_count.min(128) {
+                let (Ok(key), Ok(vtype)) = (read_string(&mut r), read_u32(&mut r)) else {
+                    break;
+                };
+                let Ok(val) = read_meta_value(&mut r, vtype, &key, 0) else {
+                    break;
+                };
+                if key == "general.type"
+                    && let Some(MetaVal::Str(ref s)) = val
+                {
+                    return s.eq_ignore_ascii_case("adapter");
+                }
+                if key == "adapter.type"
+                    && let Some(MetaVal::Str(ref s)) = val
+                {
+                    return s.eq_ignore_ascii_case("lora");
+                }
+            }
+        }
+    }
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().contains("lora"))
 }
 
 pub fn parse_gguf_file(path: &Path) -> io::Result<GgufMeta> {
@@ -425,7 +461,10 @@ fn read_meta_value<R: Read>(
         6 => read_u32(r).map(|_| None),
         8 => {
             let s = read_string(r)?;
-            let keep = key == "general.architecture" || key == "tokenizer.chat_template";
+            let keep = key == "general.architecture"
+                || key == "tokenizer.chat_template"
+                || key == "general.type"
+                || key == "adapter.type";
             Ok(keep.then_some(MetaVal::Str(s)))
         }
         9 => read_array_value(r, key, depth),

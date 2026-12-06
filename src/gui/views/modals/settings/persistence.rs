@@ -149,6 +149,7 @@ impl SettingsModal {
     ) {
         let (mmproj_mode, mmproj_file) = super::split_aux_mode(ms.mmproj.as_deref(), "none");
         let (mtp_mode, mtp_file) = super::split_aux_mode(ms.mtp.as_deref(), "auto");
+        let (lora_mode, lora_file) = super::split_aux_mode(ms.lora.as_deref(), "none");
         {
             let mut s = self.shared.borrow_mut();
             s.kv_type = ms.kv_type.clone();
@@ -160,6 +161,7 @@ impl SettingsModal {
             s.reasoning_preserve = ms.reasoning_preserve;
             s.mmproj_mode = mmproj_mode;
             s.mtp_mode = mtp_mode;
+            s.lora_mode = lora_mode;
         }
 
         let set_inp = |inp: &Entity<InputState>, val: String, window: &mut Window, cx: &mut App| {
@@ -183,6 +185,7 @@ impl SettingsModal {
         set_inp(&self.ubatch_input, ms.ubatch.to_string(), window, cx);
         set_inp(&self.mmproj_input, mmproj_file, window, cx);
         set_inp(&self.mtp_input, mtp_file, window, cx);
+        set_inp(&self.lora_input, lora_file, window, cx);
         set_inp(&self.extra_args_input, ms.extra_args.clone(), window, cx);
     }
 
@@ -201,6 +204,7 @@ impl SettingsModal {
             reasoning_preserve,
             mmproj_mode,
             mtp_mode,
+            lora_mode,
             search_provider,
         ) = {
             let s = self.shared.borrow();
@@ -218,6 +222,7 @@ impl SettingsModal {
                 s.reasoning_preserve,
                 s.mmproj_mode.clone(),
                 s.mtp_mode.clone(),
+                s.lora_mode.clone(),
                 s.search_provider.clone(),
             )
         };
@@ -356,6 +361,17 @@ impl SettingsModal {
                     Some("none".to_string())
                 } else {
                     Some(mtp_val)
+                }
+            }
+        };
+        ms.lora = match lora_mode.as_str() {
+            "none" => None,
+            _ => {
+                let lora_val = read_str(&self.lora_input);
+                if lora_val.is_empty() || lora_val == "none" {
+                    None
+                } else {
+                    Some(lora_val)
                 }
             }
         };
