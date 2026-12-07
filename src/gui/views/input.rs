@@ -2,8 +2,8 @@ use crate::gui::commands::COMMANDS;
 use crate::gui::icons::icons;
 use crate::gui::state::AppState;
 use crate::gui::theme::{
-    COLOR_ACCENT_ORANGE, COLOR_BG_ELEVATED, COLOR_BORDER, COLOR_BORDER_GLASS, COLOR_GLASS_INPUT,
-    COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY,
+    CHAT_MAX_WIDTH, COLOR_BG_ELEVATED, COLOR_BG_INPUT, COLOR_BORDER, COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY, COLOR_TEXT_SUBTLE, TEXT_BODY, TEXT_META,
 };
 use crate::vision;
 use gpui::*;
@@ -25,7 +25,7 @@ impl InputDock {
             TextareaState::new(window, cx)
                 .submit_on_enter(true)
                 .auto_grow(1, 8)
-                .placeholder("Напишите сообщение...")
+                .placeholder("Напишите сообщение…")
         });
         let (file_pick_tx, file_pick_rx) = mpsc::channel();
         Self {
@@ -82,120 +82,36 @@ impl InputDock {
 
         v_flex()
             .w_full()
-            .px_6()
-            .pb_4()
+            .px_8()
+            .pb_5()
             .pt_2()
-            .gap_2()
-            .children(status_notice.map(|notice| {
-                h_flex()
+            .child(
+                v_flex()
                     .w_full()
-                    .px_2p5()
-                    .py_1()
-                    .rounded_md()
-                    .bg(COLOR_BG_ELEVATED)
-                    .border_1()
-                    .border_color(COLOR_ACCENT_ORANGE)
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(rems(0.75))
-                            .text_color(COLOR_TEXT_PRIMARY)
-                            .child(notice),
-                    )
-                    .child(
-                        Button::new("dismiss-notice-btn")
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .icon(icons::close())
-                            .on_click({
-                                let state_entity = state_entity.clone();
-                                move |_, _, cx| {
-                                    state_entity.update(cx, |s, cx| {
-                                        s.status_notice = None;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    )
-            }))
-            .children((!matching_commands.is_empty()).then(|| {
-                h_flex()
-                    .w_full()
-                    .gap_1p5()
-                    .items_center()
-                    .flex_wrap()
-                    .pb_1()
-                    .children(matching_commands.into_iter().map(|cmd| {
-                        Button::new(format!("slash-sug-{}", cmd.name))
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(COLOR_ACCENT_ORANGE)
-                                            .child(cmd.name),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(0.72))
-                                            .text_color(COLOR_TEXT_MUTED)
-                                            .child(cmd.description),
-                                    ),
-                            )
-                            .on_click({
-                                let textarea = self.textarea.clone();
-                                let name = cmd.name;
-                                move |_, window, cx| {
-                                    textarea.update(cx, |t, cx| {
-                                        t.set_value(format!("{name} "), window, cx);
-                                    });
-                                }
-                            })
-                    }))
-            }))
-            .children((!attached.is_empty()).then(|| {
-                h_flex()
+                    .max_w(CHAT_MAX_WIDTH)
+                    .mx_auto()
                     .gap_2p5()
-                    .items_center()
-                    .flex_wrap()
-                    .children(attached.into_iter().enumerate().map(|(idx, path)| {
-                        let fname = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
+                    .children(status_notice.map(|notice| {
                         h_flex()
-                            .items_center()
-                            .gap_2()
-                            .p_1p5()
-                            .rounded_md()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
                             .bg(COLOR_BG_ELEVATED)
                             .border_1()
                             .border_color(COLOR_BORDER)
-                            .text_size(rems(0.75))
-                            .child(
-                                img(path.clone())
-                                    .w(px(48.0))
-                                    .h(px(48.0))
-                                    .rounded_sm()
-                                    .object_fit(ObjectFit::Cover),
-                            )
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
                             .child(
                                 div()
-                                    .max_w(px(180.0))
-                                    .truncate()
-                                    .text_color(COLOR_TEXT_PRIMARY)
-                                    .child(fname),
+                                    .flex_1()
+                                    .text_size(TEXT_META)
+                                    .text_color(COLOR_TEXT_SUBTLE)
+                                    .child(notice),
                             )
                             .child(
-                                Button::new(format!("remove-img-{}", idx))
+                                Button::new("dismiss-notice-btn")
                                     .ghost()
                                     .with_size(Size::XSmall)
                                     .icon(icons::close())
@@ -203,135 +119,251 @@ impl InputDock {
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
                                             state_entity.update(cx, |s, cx| {
-                                                if idx < s.attached_images.len() {
-                                                    s.attached_images.remove(idx);
-                                                    cx.notify();
-                                                }
+                                                s.status_notice = None;
+                                                cx.notify();
                                             });
                                         }
                                     }),
                             )
                     }))
-            }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .p_2()
-                    .rounded_2xl()
-                    .bg(COLOR_GLASS_INPUT)
-                    .border_1()
-                    .border_color(COLOR_BORDER_GLASS)
-                    .child(
-                        Button::new("attach-image-btn")
-                            .ghost()
-                            .with_size(Size::Medium)
-                            .icon(icons::plus())
-                            .tooltip("Прикрепить изображение")
-                            .on_click({
-                                let tx = self.file_pick_tx.clone();
-                                move |_, _, _cx| {
-                                    let tx = tx.clone();
-                                    std::thread::spawn(move || {
-                                        if let Some(p) = vision::pick_image_file_dialog() {
-                                            let _ = tx.send(p);
+                    .children((!matching_commands.is_empty()).then(|| {
+                        h_flex()
+                            .w_full()
+                            .gap_1p5()
+                            .items_center()
+                            .flex_wrap()
+                            .pb_1()
+                            .children(matching_commands.into_iter().map(|cmd| {
+                                Button::new(format!("slash-sug-{}", cmd.name))
+                                    .ghost()
+                                    .with_size(Size::Small)
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(COLOR_TEXT_PRIMARY)
+                                                    .child(cmd.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(TEXT_META)
+                                                    .text_color(COLOR_TEXT_MUTED)
+                                                    .child(cmd.description),
+                                            ),
+                                    )
+                                    .on_click({
+                                        let textarea = self.textarea.clone();
+                                        let name = cmd.name;
+                                        move |_, window, cx| {
+                                            textarea.update(cx, |t, cx| {
+                                                t.set_value(format!("{name} "), window, cx);
+                                            });
                                         }
-                                    });
-                                }
-                            }),
-                    )
+                                    })
+                            }))
+                    }))
+                    .children((!attached.is_empty()).then(|| {
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .flex_wrap()
+                            .children(attached.into_iter().enumerate().map(|(idx, path)| {
+                                let fname = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_string();
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .p_1p5()
+                                    .rounded_lg()
+                                    .bg(COLOR_BG_ELEVATED)
+                                    .border_1()
+                                    .border_color(COLOR_BORDER)
+                                    .text_size(TEXT_META)
+                                    .child(
+                                        img(path.clone())
+                                            .w(px(44.0))
+                                            .h(px(44.0))
+                                            .rounded_sm()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                    .child(
+                                        div()
+                                            .max_w(px(180.0))
+                                            .truncate()
+                                            .text_color(COLOR_TEXT_PRIMARY)
+                                            .child(fname),
+                                    )
+                                    .child(
+                                        Button::new(format!("remove-img-{}", idx))
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(icons::close())
+                                            .on_click({
+                                                let state_entity = state_entity.clone();
+                                                move |_, _, cx| {
+                                                    state_entity.update(cx, |s, cx| {
+                                                        if idx < s.attached_images.len() {
+                                                            s.attached_images.remove(idx);
+                                                            cx.notify();
+                                                        }
+                                                    });
+                                                }
+                                            }),
+                                    )
+                            }))
+                    }))
                     .child(
-                        div()
-                            .flex_1()
-                            .capture_action({
-                                let state_entity = state_entity.clone();
-                                move |_: &Paste, _window, cx| {
-                                    let dir = state_entity.read(cx).paths.attachments_dir();
-                                    if let Ok(Some(saved)) = vision::read_clipboard_image(&dir) {
-                                        state_entity.update(cx, |s, cx| {
-                                            s.attached_images.push(saved.path);
-                                            cx.notify();
-                                        });
-                                        return;
-                                    }
-                                    cx.propagate();
-                                }
-                            })
-                            .on_action({
-                                let state_entity = state_entity.clone();
-                                let textarea = self.textarea.clone();
-                                move |action: &Enter, window, cx| {
-                                    if !action.shift {
-                                        send_input_message(&textarea, &state_entity, window, cx);
-                                    }
-                                }
-                            })
-                            .capture_key_down({
-                                let state_entity = state_entity.clone();
-                                let textarea = self.textarea.clone();
-                                move |event, window, cx| {
-                                    let key = event.keystroke.key.as_str();
-                                    let is_ctrl = event.keystroke.modifiers.control
-                                        || event.keystroke.modifiers.platform;
-                                    let is_v = key.eq_ignore_ascii_case("v")
-                                        || key == "м"
-                                        || key == "М"
-                                        || event.keystroke.key_char.as_deref() == Some("м")
-                                        || event.keystroke.key_char.as_deref() == Some("v");
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_2p5()
+                            .px_3()
+                            .py_2p5()
+                            .rounded_2xl()
+                            .bg(COLOR_BG_INPUT)
+                            .border_1()
+                            .border_color(COLOR_BORDER)
+                            .child(
+                                Button::new("attach-image-btn")
+                                    .ghost()
+                                    .with_size(Size::Medium)
+                                    .icon(icons::plus())
+                                    .on_click({
+                                        let tx = self.file_pick_tx.clone();
+                                        move |_, _, _cx| {
+                                            let tx = tx.clone();
+                                            std::thread::spawn(move || {
+                                                if let Some(p) = vision::pick_image_file_dialog() {
+                                                    let _ = tx.send(p);
+                                                }
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(TEXT_BODY)
+                                    .capture_action({
+                                        let state_entity = state_entity.clone();
+                                        move |_: &Paste, _window, cx| {
+                                            let dir =
+                                                state_entity.read(cx).paths.attachments_dir();
+                                            if let Ok(Some(saved)) =
+                                                vision::read_clipboard_image(&dir)
+                                            {
+                                                state_entity.update(cx, |s, cx| {
+                                                    s.attached_images.push(saved.path);
+                                                    cx.notify();
+                                                });
+                                                return;
+                                            }
+                                            cx.propagate();
+                                        }
+                                    })
+                                    .on_action({
+                                        let state_entity = state_entity.clone();
+                                        let textarea = self.textarea.clone();
+                                        move |action: &Enter, window, cx| {
+                                            if !action.shift {
+                                                send_input_message(
+                                                    &textarea,
+                                                    &state_entity,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    })
+                                    .capture_key_down({
+                                        let state_entity = state_entity.clone();
+                                        let textarea = self.textarea.clone();
+                                        move |event, window, cx| {
+                                            let key = event.keystroke.key.as_str();
+                                            let is_ctrl = event.keystroke.modifiers.control
+                                                || event.keystroke.modifiers.platform;
+                                            let is_v = key.eq_ignore_ascii_case("v")
+                                                || key == "м"
+                                                || key == "М"
+                                                || event.keystroke.key_char.as_deref()
+                                                    == Some("м")
+                                                || event.keystroke.key_char.as_deref()
+                                                    == Some("v");
 
-                                    if is_ctrl && is_v {
-                                        let dir = state_entity.read(cx).paths.attachments_dir();
-                                        if let Ok(Some(saved)) = vision::read_clipboard_image(&dir)
-                                        {
-                                            cx.stop_propagation();
+                                            if is_ctrl && is_v {
+                                                let dir = state_entity
+                                                    .read(cx)
+                                                    .paths
+                                                    .attachments_dir();
+                                                if let Ok(Some(saved)) =
+                                                    vision::read_clipboard_image(&dir)
+                                                {
+                                                    cx.stop_propagation();
+                                                    state_entity.update(cx, |s, cx| {
+                                                        s.attached_images.push(saved.path);
+                                                        cx.notify();
+                                                    });
+                                                    return;
+                                                }
+                                            }
+
+                                            if (key.eq_ignore_ascii_case("enter") || key == "\r")
+                                                && !event.keystroke.modifiers.shift
+                                            {
+                                                cx.stop_propagation();
+                                                send_input_message(
+                                                    &textarea,
+                                                    &state_entity,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    })
+                                    .child(Textarea::new(&self.textarea).bordered(false)),
+                            )
+                            .child(if is_generating {
+                                Button::new("stop-btn")
+                                    .danger()
+                                    .with_size(Size::Medium)
+                                    .icon(icons::square_stop())
+                                    .label("Стоп")
+                                    .on_click({
+                                        let state_entity = state_entity.clone();
+                                        move |_, _, cx| {
                                             state_entity.update(cx, |s, cx| {
-                                                s.attached_images.push(saved.path);
+                                                s.cancel_generation();
                                                 cx.notify();
                                             });
-                                            return;
                                         }
-                                    }
-
-                                    if (key.eq_ignore_ascii_case("enter") || key == "\r")
-                                        && !event.keystroke.modifiers.shift
-                                    {
-                                        cx.stop_propagation();
-                                        send_input_message(&textarea, &state_entity, window, cx);
-                                    }
-                                }
-                            })
-                            .child(Textarea::new(&self.textarea).bordered(false)),
-                    )
-                    .child(if is_generating {
-                        Button::new("stop-btn")
-                            .danger()
-                            .with_size(Size::Medium)
-                            .icon(icons::square_stop())
-                            .label("Стоп")
-                            .on_click({
-                                let state_entity = state_entity.clone();
-                                move |_, _, cx| {
-                                    state_entity.update(cx, |s, cx| {
-                                        s.cancel_generation();
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                    } else {
-                        Button::new("send-btn")
-                            .primary()
-                            .with_size(Size::Medium)
-                            .icon(icons::send())
-                            .label("Отправить")
-                            .on_click({
-                                let state_entity = state_entity.clone();
-                                let textarea = self.textarea.clone();
-                                move |_, window, cx| {
-                                    send_input_message(&textarea, &state_entity, window, cx);
-                                }
-                            })
-                    }),
+                                    })
+                            } else {
+                                Button::new("send-btn")
+                                    .primary()
+                                    .with_size(Size::Medium)
+                                    .icon(icons::send())
+                                    .label("Отправить")
+                                    .on_click({
+                                        let state_entity = state_entity.clone();
+                                        let textarea = self.textarea.clone();
+                                        move |_, window, cx| {
+                                            send_input_message(
+                                                &textarea,
+                                                &state_entity,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    })
+                            }),
+                    ),
             )
     }
 }

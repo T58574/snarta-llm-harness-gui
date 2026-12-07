@@ -3,10 +3,9 @@ use crate::gui::anim::status::render_server_online_dot;
 use crate::gui::icons::icons;
 use crate::gui::state::{ActiveModal, AppState, ServerStatus};
 use crate::gui::theme::{
-    COLOR_ACCENT_BLUE, COLOR_ACCENT_GREEN, COLOR_ACCENT_ORANGE, COLOR_BG_ELEVATED,
-    COLOR_BORDER_GLASS, COLOR_BORDER_GLASS_STRONG, COLOR_DANGER, COLOR_GLASS_MODAL,
-    COLOR_GLASS_SURFACE, COLOR_GLASS_TOPBAR, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, TOPBAR_HEIGHT,
-    vram_status_color,
+    COLOR_ACCENT, COLOR_ACCENT_BLUE, COLOR_ACCENT_GREEN, COLOR_BG_CANVAS, COLOR_BG_ELEVATED,
+    COLOR_BORDER, COLOR_BORDER_SUBTLE, COLOR_DANGER, COLOR_GLASS_MODAL, COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY, COLOR_WARNING, TEXT_META, TEXT_UI, TOPBAR_HEIGHT, vram_status_color,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -49,7 +48,7 @@ impl TopBar {
                 .w(px(7.0))
                 .h(px(7.0))
                 .rounded_full()
-                .bg(COLOR_ACCENT_ORANGE)
+                .bg(COLOR_WARNING)
                 .into_any_element(),
             ServerStatus::Error(_) => div()
                 .w(px(7.0))
@@ -82,9 +81,9 @@ impl TopBar {
             .h(TOPBAR_HEIGHT)
             .w_full()
             .items_center()
-            .bg(COLOR_GLASS_TOPBAR)
+            .bg(COLOR_BG_CANVAS)
             .border_b_1()
-            .border_color(COLOR_BORDER_GLASS)
+            .border_color(COLOR_BORDER_SUBTLE)
             // 1. Left interactive controls (NO WindowControlArea::Drag on or above these buttons)
             .child(
                 h_flex()
@@ -100,11 +99,6 @@ impl TopBar {
                                 icons::sidebar_close()
                             } else {
                                 icons::sidebar_open()
-                            })
-                            .tooltip(if sidebar_open {
-                                "Скрыть боковую панель"
-                            } else {
-                                "Показать боковую панель"
                             })
                             .on_click({
                                 let state_entity = state_entity.clone();
@@ -123,15 +117,15 @@ impl TopBar {
                             .px_1()
                             .child(
                                 div()
-                                    .w(px(8.0))
-                                    .h(px(8.0))
-                                    .rounded(px(2.5))
-                                    .bg(COLOR_ACCENT_ORANGE),
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded(px(2.0))
+                                    .bg(COLOR_ACCENT),
                             )
                             .child(
                                 div()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_size(rems(0.92))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(TEXT_UI)
                                     .text_color(COLOR_TEXT_PRIMARY)
                                     .child("Snarta"),
                             ),
@@ -143,7 +137,6 @@ impl TopBar {
                             .with_size(Size::Small)
                             .icon(icons::cpu())
                             .label(model_name)
-                            .tooltip("Выбор и статус локальной модели GGUF")
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
@@ -160,7 +153,6 @@ impl TopBar {
                             .secondary()
                             .outline()
                             .with_size(Size::Small)
-                            .tooltip("Персоны и аватар")
                             .child(
                                 h_flex()
                                     .items_center()
@@ -211,7 +203,6 @@ impl TopBar {
                             .secondary()
                             .outline()
                             .with_size(Size::Small)
-                            .tooltip("Сервер, очистка памяти, VRAM и ОЗУ")
                             .child(
                                 h_flex()
                                     .items_center()
@@ -219,19 +210,19 @@ impl TopBar {
                                     .child(status_dot)
                                     .child(
                                         div()
-                                            .text_size(rems(0.76))
+                                            .text_size(TEXT_META)
                                             .text_color(COLOR_TEXT_PRIMARY)
                                             .child(server_label),
                                     )
                                     .child(
                                         div()
-                                            .text_size(rems(0.74))
+                                            .text_size(TEXT_META)
                                             .text_color(COLOR_TEXT_MUTED)
                                             .child("·"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(rems(0.76))
+                                            .text_size(TEXT_META)
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(vram_color)
                                             .child(format!(
@@ -258,7 +249,7 @@ impl TopBar {
                         div()
                             .w(px(1.0))
                             .h(px(18.0))
-                            .bg(COLOR_BORDER_GLASS_STRONG),
+                            .bg(COLOR_BORDER_SUBTLE),
                     )
                     .child(
                         h_flex()
@@ -364,7 +355,7 @@ impl TopBar {
             .rounded_2xl()
             .bg(COLOR_GLASS_MODAL)
             .border_1()
-            .border_color(COLOR_BORDER_GLASS_STRONG)
+            .border_color(COLOR_BORDER)
             .shadow_xl()
             .gap_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -481,7 +472,7 @@ impl TopBar {
                             }),
                     ),
             )
-            .child(div().h(px(1.0)).w_full().bg(COLOR_BORDER_GLASS))
+            .child(div().h(px(1.0)).w_full().bg(COLOR_BORDER_SUBTLE))
             .child(
                 v_flex()
                     .gap_2()
@@ -516,7 +507,7 @@ impl TopBar {
                                     .w_full()
                                     .h(px(5.0))
                                     .rounded_full()
-                                    .bg(COLOR_GLASS_SURFACE)
+                                    .bg(COLOR_BG_ELEVATED)
                                     .overflow_hidden()
                                     .child(
                                         div()
@@ -551,7 +542,7 @@ impl TopBar {
                                     .w_full()
                                     .h(px(5.0))
                                     .rounded_full()
-                                    .bg(COLOR_GLASS_SURFACE)
+                                    .bg(COLOR_BG_ELEVATED)
                                     .overflow_hidden()
                                     .child(
                                         div()
@@ -559,7 +550,7 @@ impl TopBar {
                                             .w(relative(ram_pct))
                                             .rounded_full()
                                             .bg(if ram_pct > 0.88 {
-                                                COLOR_ACCENT_ORANGE
+                                                COLOR_WARNING
                                             } else {
                                                 COLOR_ACCENT_GREEN
                                             }),

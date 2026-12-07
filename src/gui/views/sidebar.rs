@@ -2,13 +2,13 @@ use crate::gui::anim::avatar::render_sidebar_avatar;
 use crate::gui::icons::icons;
 use crate::gui::state::AppState;
 use crate::gui::theme::{
-    COLOR_ACCENT_ORANGE, COLOR_ACCENT_ORANGE_MUTED, COLOR_BORDER_GLASS, COLOR_GLASS_SIDEBAR,
-    COLOR_GLASS_SURFACE, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, SIDEBAR_WIDTH,
+    COLOR_BG_ELEVATED, COLOR_BG_SIDEBAR, COLOR_BORDER_SUBTLE, COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY, COLOR_TEXT_SUBTLE, SIDEBAR_WIDTH, TEXT_META, TEXT_UI,
 };
 use gpui::InteractiveElement as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme, Sizable, Size, h_flex, v_flex};
+use gpui_component::{Sizable, Size, h_flex, v_flex};
 
 pub struct Sidebar;
 
@@ -30,10 +30,11 @@ impl Sidebar {
             .w(SIDEBAR_WIDTH)
             .h_full()
             .border_r_1()
-            .border_color(COLOR_BORDER_GLASS)
-            .bg(COLOR_GLASS_SIDEBAR)
-            .p_2p5()
-            .gap_2p5()
+            .border_color(COLOR_BORDER_SUBTLE)
+            .bg(COLOR_BG_SIDEBAR)
+            .px_3()
+            .py_3()
+            .gap_3()
             .child(render_sidebar_avatar(&persona, is_generating, state_entity))
             .child(
                 Button::new("new-session-btn")
@@ -56,12 +57,12 @@ impl Sidebar {
             )
             .child(
                 div()
-                    .text_size(rems(0.72))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
-                    .px_1()
+                    .text_size(TEXT_META)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(COLOR_TEXT_MUTED)
+                    .px_2()
                     .pt_1()
-                    .child("История сессий"),
+                    .child("Сессии"),
             )
             .child(
                 v_flex()
@@ -74,9 +75,9 @@ impl Sidebar {
                             div()
                                 .px_2()
                                 .py_3()
-                                .text_size(rems(0.78))
+                                .text_size(TEXT_META)
                                 .text_color(COLOR_TEXT_MUTED)
-                                .child("Сохранённых диалогов пока нет.")
+                                .child("Диалогов пока нет")
                                 .into_any_element(),
                         ]
                     } else {
@@ -92,29 +93,16 @@ impl Sidebar {
                                     .w_full()
                                     .items_center()
                                     .justify_between()
-                                    .px_2()
-                                    .py_1p5()
-                                    .gap_1p5()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(if is_active {
-                                        COLOR_ACCENT_ORANGE.opacity(0.4)
-                                    } else {
-                                        hsla(0.0, 0.0, 0.0, 0.0)
-                                    })
+                                    .px_2p5()
+                                    .py_2()
+                                    .gap_2()
+                                    .rounded_lg()
                                     .bg(if is_active {
-                                        COLOR_ACCENT_ORANGE_MUTED
+                                        COLOR_BG_ELEVATED
                                     } else {
                                         hsla(0.0, 0.0, 0.0, 0.0)
                                     })
-                                    .hover(|s| s.bg(COLOR_GLASS_SURFACE))
-                                    .children(is_active.then(|| {
-                                        div()
-                                            .w(px(3.0))
-                                            .h(px(16.0))
-                                            .rounded_full()
-                                            .bg(COLOR_ACCENT_ORANGE)
-                                    }))
+                                    .hover(|s| s.bg(COLOR_BG_ELEVATED))
                                     .child(
                                         div()
                                             .flex_1()
@@ -142,22 +130,22 @@ impl Sidebar {
                                                         div()
                                                             .w_full()
                                                             .truncate()
-                                                            .text_size(rems(0.84))
+                                                            .text_size(TEXT_UI)
                                                             .font_weight(if is_active {
-                                                                FontWeight::SEMIBOLD
+                                                                FontWeight::MEDIUM
                                                             } else {
                                                                 FontWeight::NORMAL
                                                             })
                                                             .text_color(if is_active {
-                                                                COLOR_ACCENT_ORANGE
-                                                            } else {
                                                                 COLOR_TEXT_PRIMARY
+                                                            } else {
+                                                                COLOR_TEXT_SUBTLE
                                                             })
                                                             .child(item_title),
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_size(rems(0.7))
+                                                            .text_size(TEXT_META)
                                                             .text_color(COLOR_TEXT_MUTED)
                                                             .child(format_msg_count(count)),
                                                     ),
@@ -170,8 +158,7 @@ impl Sidebar {
                                             Button::new(format!("del-confirm-{}", item.id))
                                                 .danger()
                                                 .with_size(Size::XSmall)
-                                                .label("Удалить?")
-                                                .tooltip("Нажмите ещё раз для удаления")
+                                                .label("Удалить")
                                                 .on_click({
                                                     let state_entity = state_entity.clone();
                                                     let path = item_path;
@@ -189,13 +176,13 @@ impl Sidebar {
                                                 .ghost()
                                                 .with_size(Size::XSmall)
                                                 .icon(icons::trash())
-                                                .tooltip("Удалить сессию")
                                                 .on_click({
                                                     let state_entity = state_entity.clone();
                                                     let path = item_path;
                                                     move |_, _, cx| {
                                                         state_entity.update(cx, |s, cx| {
-                                                            s.pending_delete_session = Some(path.clone());
+                                                            s.pending_delete_session =
+                                                                Some(path.clone());
                                                             cx.notify();
                                                         });
                                                     }
@@ -211,20 +198,13 @@ impl Sidebar {
             .child(
                 h_flex()
                     .w_full()
-                    .pt_2()
-                    .gap_1()
+                    .pt_2p5()
                     .border_t_1()
-                    .border_color(COLOR_BORDER_GLASS)
-                    .child(
-                        Button::new("sidebar-settings-btn")
-                            .with_variant(if settings_open {
-                                gpui_component::button::ButtonVariant::Primary
-                            } else {
-                                gpui_component::button::ButtonVariant::Secondary
-                            })
-                            .outline()
+                    .border_color(COLOR_BORDER_SUBTLE)
+                    .child({
+                        let btn = Button::new("sidebar-settings-btn")
                             .w_full()
-                            .with_size(Size::Small)
+                            .with_size(Size::Medium)
                             .icon(icons::settings())
                             .label("Настройки")
                             .on_click({
@@ -235,8 +215,13 @@ impl Sidebar {
                                         cx.notify();
                                     });
                                 }
-                            }),
-                    ),
+                            });
+                        if settings_open {
+                            btn.secondary().outline()
+                        } else {
+                            btn.ghost()
+                        }
+                    }),
             )
     }
 }

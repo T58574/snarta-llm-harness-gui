@@ -4,7 +4,9 @@ use super::modals::{ModelsModal, PersonasModal, PrepareModal, RuntimeModal, Sett
 use super::sidebar::Sidebar;
 use super::topbar::TopBar;
 use crate::gui::state::{ActiveModal, AppState, ServerStatus, TelemetrySnapshot};
-use crate::gui::theme::{COLOR_BG_CANVAS, COLOR_BG_SIDEBAR, COLOR_TEXT_PRIMARY, TOPBAR_HEIGHT};
+use crate::gui::theme::{
+    COLOR_BG_CANVAS, COLOR_BG_SIDEBAR, COLOR_TEXT_PRIMARY, FONT_UI, TEXT_UI, TOPBAR_HEIGHT,
+};
 use gpui::*;
 use gpui_component::input::TextareaState;
 use gpui_component::{h_flex, v_flex};
@@ -454,6 +456,8 @@ impl Render for MainWindow {
             .relative()
             .track_focus(&focus_handle)
             .size_full()
+            .font_family(FONT_UI)
+            .text_size(TEXT_UI)
             .bg(COLOR_BG_CANVAS)
             .text_color(COLOR_TEXT_PRIMARY)
             .children(backdrop_img.map(|bg_path| {

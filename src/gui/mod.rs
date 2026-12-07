@@ -21,6 +21,7 @@ pub fn run_gui(paths: AppPaths, cfg: Config, logger: Logger) -> io::Result<()> {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::register_fonts(cx);
             theme::apply_brand_theme(cx);
 
             let default_w = cfg.ui.window_width.unwrap_or(1280.0).clamp(840.0, 7680.0);
