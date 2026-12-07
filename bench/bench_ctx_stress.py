@@ -211,10 +211,21 @@ def classify_error(msg: str, logs: List[str]) -> str:
 
 def extract_kv_memory_hint(logs: List[str]) -> Optional[str]:
     kv_re = re.compile(r"(KV buffer size\s*=\s*[\d\.]+\s*[MG]iB)", re.IGNORECASE)
+    vram_re = re.compile(
+        r"(ROCm0|CUDA0|Vulkan0)\s+(?:model|KV|compute)\s+buffer size\s*=\s*([\d\.]+\s*[MG]iB)",
+        re.IGNORECASE,
+    )
+    kv_found: Optional[str] = None
     for line in logs:
         m = kv_re.search(line)
         if m:
-            return m.group(1)
+            kv_found = m.group(1)
+    if kv_found:
+        return kv_found
+    for line in logs:
+        m = vram_re.search(line)
+        if m:
+            return f"{m.group(1)} {m.group(2)}"
     return None
 
 
@@ -223,7 +234,6 @@ def run_stress_request(
     port: int,
     prompt: str,
     max_tokens: int,
-    reasoning_kwargs: Dict[str, Any],
     timeout_sec: float,
     session: ServerSession,
 ) -> Dict[str, Any]:
@@ -235,8 +245,6 @@ def run_stress_request(
         "stream": False,
         "cache_prompt": False,
     }
-    if reasoning_kwargs:
-        body["chat_template_kwargs"] = reasoning_kwargs
 
     log_offset = len(session.logs)
     req = urllib.request.Request(
@@ -298,6 +306,7 @@ def build_server_cmd(
     ctx_size: int,
     args: argparse.Namespace,
     mtp_path: Optional[Path],
+    reasoning_cli_args: List[str],
 ) -> List[str]:
     cmd = [
         str(server_path),
@@ -317,6 +326,7 @@ def build_server_cmd(
         str(args.ubatch_size),
         "--no-webui",
     ]
+    cmd.extend(reasoning_cli_args)
     if args.ncmoe is not None and str(args.ncmoe).lower() != "none":
         cmd.extend(["-ncmoe", str(args.ncmoe)])
     if args.kv_type and args.kv_type.lower() != "f16":
@@ -493,17 +503,16 @@ def main() -> int:
             if p.is_file():
                 mtp_path = p
 
-    reasoning_plan = resolve_reasoning_args(
-        model_path=model_path,
+    reasoning_cli_args, effective_effort, reasoning_notice = resolve_reasoning_args(
         reasoning_mode=args.reasoning,
-        reasoning_effort=args.reasoning_effort,
+        requested_effort=args.reasoning_effort,
+        model_path=model_path,
     )
-    reasoning_kwargs = reasoning_plan.chat_template_kwargs
 
     print(f"Model:    {model_path.name}")
     print(f"Server:   {server_path}")
     print(f"Contexts: {', '.join(str(c) for c in contexts)} (fill={args.fill_ratio:.0%}, kv={args.kv_type}, ncmoe={args.ncmoe})")
-    print(f"Reason:   {reasoning_plan.note}")
+    print(f"Reason:   mode={args.reasoning}, effort={effective_effort or 'default'}" + (f" ({reasoning_notice})" if reasoning_notice else ""))
 
     results: List[CtxStressResult] = []
     for idx, ctx in enumerate(contexts):
@@ -517,7 +526,9 @@ def main() -> int:
         print(f"\n[{idx + 1}/{len(contexts)}] Testing -c {ctx} (target prompt ~{target_fill} tokens)...", flush=True)
 
         wait_for_port_release(args.host, args.port, timeout_sec=10.0)
-        cmd = build_server_cmd(server_path, model_path, args.host, args.port, ctx, args, mtp_path)
+        cmd = build_server_cmd(
+            server_path, model_path, args.host, args.port, ctx, args, mtp_path, reasoning_cli_args
+        )
         session = ServerSession(cmd, args.host, args.port, verbose=args.verbose)
 
         try:
@@ -533,7 +544,6 @@ def main() -> int:
                 port=args.port,
                 prompt=prompt,
                 max_tokens=args.max_tokens,
-                reasoning_kwargs=reasoning_kwargs,
                 timeout_sec=args.req_timeout,
                 session=session,
             )
