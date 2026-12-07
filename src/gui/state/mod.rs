@@ -98,6 +98,7 @@ pub struct AppState {
     pub streaming_tools: Vec<ToolTrace>,
     pub streaming_steps: Vec<TurnStep>,
     pub collapsed_reasoning: HashSet<String>,
+    pub expanded_tools: HashSet<String>,
     pub expanded_turn_menus: HashSet<usize>,
     pub editing_turn: Option<usize>,
     pub pending_input_restore: Option<String>,
@@ -172,6 +173,7 @@ impl AppState {
             streaming_tools: Vec::new(),
             streaming_steps: Vec::new(),
             collapsed_reasoning: HashSet::new(),
+            expanded_tools: HashSet::new(),
             expanded_turn_menus: HashSet::new(),
             editing_turn: None,
             pending_input_restore: None,
@@ -275,6 +277,7 @@ impl AppState {
             .is_ok()
         {
             self.collapsed_reasoning.clear();
+            self.expanded_tools.clear();
             self.expanded_turn_menus.clear();
             self.editing_turn = None;
             self.needs_scroll_to_bottom = true;
@@ -293,6 +296,7 @@ impl AppState {
             .is_ok()
         {
             self.collapsed_reasoning.clear();
+            self.expanded_tools.clear();
             self.expanded_turn_menus.clear();
             self.editing_turn = None;
             self.needs_scroll_to_bottom = true;
@@ -455,6 +459,16 @@ impl AppState {
     pub fn toggle_turn_menu(&mut self, idx: usize) {
         if !self.expanded_turn_menus.remove(&idx) {
             self.expanded_turn_menus.insert(idx);
+        }
+    }
+
+    pub fn is_tool_expanded(&self, key: &str) -> bool {
+        self.expanded_tools.contains(key)
+    }
+
+    pub fn toggle_tool_expanded(&mut self, key: &str) {
+        if !self.expanded_tools.remove(key) {
+            self.expanded_tools.insert(key.to_string());
         }
     }
 
