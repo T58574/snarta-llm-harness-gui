@@ -12,6 +12,7 @@ use crate::gui::theme::{
     COLOR_BG_ELEVATED, COLOR_BORDER, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SUBTLE,
     FONT_MONO, TEXT_CODE, TEXT_META,
 };
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::spinner::Spinner;
 use gpui_component::{Icon, Sizable, Size, h_flex, v_flex};
