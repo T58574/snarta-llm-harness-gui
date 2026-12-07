@@ -569,12 +569,16 @@ fn run_tool(
         "shell_output" => {
             let job_id = args["job_id"].as_str().unwrap_or("");
             let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
-            let (chunk, new_cursor, is_done) =
+            let (chunk, new_cursor, is_done, exit_code) =
                 ShellJobManager::global().read_output(job_id, cursor)?;
             let status = if is_done {
-                "completed"
+                match exit_code {
+                    Some(0) => "completed (exit code: 0)".to_string(),
+                    Some(c) => format!("failed (exit code: {c})"),
+                    None => "completed".to_string(),
+                }
             } else {
-                "running"
+                "running".to_string()
             };
             Ok(format!(
                 "Status: {status}, new cursor: {new_cursor}\nOutput:\n{chunk}"

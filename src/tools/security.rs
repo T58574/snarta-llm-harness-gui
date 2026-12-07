@@ -44,6 +44,39 @@ pub const PROTECTED_DELETE_DIRS: &[&str] = &[
     "/dev",
 ];
 
+fn matches_command_pattern(norm: &str, pat: &str) -> bool {
+    let starts_with_alnum = pat.chars().next().is_some_and(char::is_alphanumeric);
+    if !starts_with_alnum {
+        return norm.contains(pat);
+    }
+    let ends_with_alnum = pat.chars().last().is_some_and(char::is_alphanumeric);
+
+    let mut search_from = 0;
+    while let Some(rel) = norm[search_from..].find(pat) {
+        let start = search_from + rel;
+        let end = start + pat.len();
+
+        let before_ok = match norm[..start].chars().next_back() {
+            None => true,
+            Some(c) => matches!(c, ' ' | ';' | '|' | '&' | '(' | '`'),
+        };
+        let after_ok = if !ends_with_alnum {
+            true
+        } else {
+            match norm[end..].chars().next() {
+                None => true,
+                Some(c) => matches!(c, ' ' | ';' | '|' | '&' | ')' | '/' | '-' | '.'),
+            }
+        };
+
+        if before_ok && after_ok {
+            return true;
+        }
+        search_from = start + 1;
+    }
+    false
+}
+
 pub fn is_dangerous_command(cmd: &str) -> Option<&'static str> {
     let norm: String = cmd
         .to_ascii_lowercase()
@@ -52,7 +85,7 @@ pub fn is_dangerous_command(cmd: &str) -> Option<&'static str> {
         .join(" ");
     DANGEROUS_CMD_PATTERNS
         .iter()
-        .find(|&&pat| norm.contains(pat))
+        .find(|&&pat| matches_command_pattern(&norm, pat))
         .copied()
 }
 

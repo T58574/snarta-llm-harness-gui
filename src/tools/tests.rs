@@ -182,6 +182,68 @@ fn sanitizes_powershell_nested_commands() {
 
     let unwrapped_short = sanitize_shell_command(r#"powershell.exe -c "cargo check""#);
     assert_eq!(unwrapped_short, "cargo check");
+
+    let unwrapped_case = sanitize_shell_command(
+        r#"PowerShell.exe -NoProfile -ExecutionPolicy Bypass -Command "echo ok""#,
+    );
+    assert_eq!(unwrapped_case, "echo ok");
+
+    let unwrapped_pwsh = sanitize_shell_command(r#"pwsh -NoProfile -Command echo hi"#);
+    assert_eq!(unwrapped_pwsh, "echo hi");
+}
+
+#[test]
+fn dangerous_command_filter_avoids_flag_and_substring_false_positives() {
+    // Innocuous commands containing pattern substrings must NOT be blocked
+    assert!(is_dangerous_command(r#"git log --format "%H %s""#).is_none());
+    assert!(is_dangerous_command("obscura scrape https://example.com --format json").is_none());
+    assert!(
+        is_dangerous_command("Get-Process | Where-Object {$_.Name -like '*shutdown*'}").is_none()
+    );
+    assert!(is_dangerous_command("rg shutdown_handler src/").is_none());
+
+    // Real dangerous commands must still be blocked
+    assert!(is_dangerous_command("format C: /q").is_some());
+    assert!(is_dangerous_command("echo hi; shutdown /s /t 0").is_some());
+    assert!(is_dangerous_command("shutdown.exe /r /t 0").is_some());
+    assert!(is_dangerous_command("sudo rm -rf /").is_some());
+    assert!(is_dangerous_command(":(){ :|:& };:").is_some());
+}
+
+#[test]
+fn run_exec_surfaces_nonzero_exit_code_and_preserves_non_utf8_output() {
+    let work = std::env::temp_dir();
+
+    // Non-zero exit with no output must return Err, never "(completed with no output)"
+    let silent_fail = crate::tools::shell::run_exec_cmd(&work, "exit 7", 4096);
+    assert!(
+        silent_fail.is_err(),
+        "expected Err for silent non-zero exit, got: {silent_fail:?}"
+    );
+    let err_msg = silent_fail.unwrap_err().to_string();
+    assert!(err_msg.contains("7"), "expected exit code 7 in: {err_msg}");
+
+    // Non-zero exit WITH output must append [exit code: ...]
+    let noisy_fail_cmd = if cfg!(windows) {
+        "Write-Output 'boom'; exit 3"
+    } else {
+        "echo boom; exit 3"
+    };
+    let noisy_fail = crate::tools::shell::run_exec_cmd(&work, noisy_fail_cmd, 4096).unwrap();
+    assert!(noisy_fail.contains("boom"), "out: {noisy_fail}");
+    assert!(
+        noisy_fail.contains("[exit code: 3]"),
+        "expected exit code marker in: {noisy_fail}"
+    );
+
+    // Zero exit with no output still reports "(completed with no output)"
+    let silent_ok = crate::tools::shell::run_exec_cmd(&work, "exit 0", 4096).unwrap();
+    assert_eq!(silent_ok, "(completed with no output)");
+
+    // Invalid UTF-8 bytes must never be silently wiped to empty string
+    let cp866_privet: &[u8] = &[0x8F, 0xE0, 0xA8, 0xA2, 0xA5, 0xE2];
+    let decoded = crate::tools::shell::decode_shell_output(cp866_privet);
+    assert!(!decoded.is_empty(), "non-UTF8 output must not be wiped");
 }
 
 #[test]

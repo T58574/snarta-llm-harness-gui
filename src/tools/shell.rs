@@ -100,7 +100,7 @@ impl ShellJobManager {
                     if n == 0 {
                         break;
                     }
-                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    let text = decode_shell_output(&chunk[..n]);
                     if let Ok(mut g) = buf.lock()
                         && g.len() < MAX_JOB_OUTPUT_BYTES {
                             let rem = MAX_JOB_OUTPUT_BYTES - g.len();
@@ -128,7 +128,7 @@ impl ShellJobManager {
                     if n == 0 {
                         break;
                     }
-                    let text = String::from_utf8_lossy(&chunk[..n]);
+                    let text = decode_shell_output(&chunk[..n]);
                     if let Ok(mut g) = buf.lock()
                         && g.len() < MAX_JOB_OUTPUT_BYTES {
                             if !wrote_header {
@@ -207,7 +207,7 @@ impl ShellJobManager {
         &self,
         job_id: &str,
         byte_cursor: usize,
-    ) -> io::Result<(String, usize, bool)> {
+    ) -> io::Result<(String, usize, bool, Option<i32>)> {
         let job = {
             let map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             map.get(job_id).cloned().ok_or_else(|| {
@@ -219,6 +219,10 @@ impl ShellJobManager {
         };
 
         let is_done = job.is_finished.load(Ordering::SeqCst);
+        let exit_code = *job
+            .exit_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let full = job
             .stdout_buf
             .lock()
@@ -236,7 +240,7 @@ impl ShellJobManager {
             full[start..].to_string()
         };
 
-        Ok((strip_ansi_codes(&chunk), available, is_done))
+        Ok((strip_ansi_codes(&chunk), available, is_done, exit_code))
     }
 
     pub fn kill_job(&self, job_id: &str) -> io::Result<String> {
@@ -260,22 +264,107 @@ impl ShellJobManager {
     }
 }
 
+/// Decodes raw bytes from a child shell process into UTF-8.
+/// Tries strict UTF-8 first, then Windows OEM codepage (e.g. CP866 on Russian Windows)
+/// so PowerShell error messages are never silently dropped or garbled.
+pub fn decode_shell_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        if let Some(decoded) = decode_windows_oem(bytes) {
+            return decoded;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(windows)]
+fn decode_windows_oem(bytes: &[u8]) -> Option<String> {
+    const CP_OEMCP: u32 = 1;
+    unsafe extern "system" {
+        fn MultiByteToWideChar(
+            code_page: u32,
+            dw_flags: u32,
+            lp_multi_byte_str: *const u8,
+            cb_multi_byte: i32,
+            lp_wide_char_str: *mut u16,
+            cch_wide_char: i32,
+        ) -> i32;
+    }
+
+    let len = i32::try_from(bytes.len()).ok()?;
+    let wide_len = unsafe {
+        MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0)
+    };
+    if wide_len <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; wide_len as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            0,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            wide_len,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&wide[..written as usize]))
+}
+
+fn strip_ascii_prefix_word<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() < prefix.len() {
+        return None;
+    }
+    let (head, tail) = s.split_at(prefix.len());
+    if !head.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    if tail.is_empty() || tail.starts_with(char::is_whitespace) {
+        Some(tail)
+    } else {
+        None
+    }
+}
+
 pub fn sanitize_shell_command(command: &str) -> String {
     let mut cmd = command.trim();
 
-    // 1. Unwrap redundant nested powershell invocation, e.g.
-    // powershell -NoProfile -Command "..." or powershell "..."
-    if let Some(rest) = cmd
-        .strip_prefix("powershell.exe")
-        .or_else(|| cmd.strip_prefix("powershell"))
+    // 1. Unwrap redundant nested powershell/pwsh invocation, e.g.
+    // powershell -NoProfile -Command "..." or PowerShell.exe -ExecutionPolicy Bypass -c "..."
+    if let Some(rest) = strip_ascii_prefix_word(cmd, "powershell.exe")
+        .or_else(|| strip_ascii_prefix_word(cmd, "powershell"))
+        .or_else(|| strip_ascii_prefix_word(cmd, "pwsh.exe"))
+        .or_else(|| strip_ascii_prefix_word(cmd, "pwsh"))
     {
-        let mut tokens = rest.trim();
+        let mut tokens = rest.trim_start();
         while tokens.starts_with('-') {
-            if let Some(idx) = tokens.find(' ') {
+            if let Some(idx) = tokens.find(char::is_whitespace) {
                 let flag = &tokens[..idx];
                 tokens = tokens[idx..].trim_start();
                 if flag.eq_ignore_ascii_case("-command") || flag.eq_ignore_ascii_case("-c") {
                     break;
+                }
+                // Flags that take a separate value token (e.g. -ExecutionPolicy Bypass)
+                if (flag.eq_ignore_ascii_case("-executionpolicy")
+                    || flag.eq_ignore_ascii_case("-ep")
+                    || flag.eq_ignore_ascii_case("-windowstyle")
+                    || flag.eq_ignore_ascii_case("-w")
+                    || flag.eq_ignore_ascii_case("-inputformat")
+                    || flag.eq_ignore_ascii_case("-outputformat"))
+                    && !tokens.starts_with('-')
+                    && let Some(val_end) = tokens.find(char::is_whitespace)
+                {
+                    tokens = tokens[val_end..].trim_start();
                 }
             } else {
                 break;
@@ -333,43 +422,68 @@ pub fn run_exec_cmd(cwd: &Path, command: &str, max_bytes: u64) -> io::Result<Str
     }
     let mut child = cmd.spawn()?;
 
+    // Read raw bytes instead of read_to_string: on Windows, PowerShell 5.1 writes
+    // localized errors in OEM codepage (e.g. CP866), which would cause read_to_string
+    // to fail with InvalidData and silently wipe the buffer to empty.
     let out_handle = child.stdout.take().map(|mut s| {
         thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = s.read_to_string(&mut buf);
-            buf
+            let mut bytes = Vec::new();
+            let _ = s.read_to_end(&mut bytes);
+            decode_shell_output(&bytes)
         })
     });
     let err_handle = child.stderr.take().map(|mut s| {
         thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = s.read_to_string(&mut buf);
-            buf
+            let mut bytes = Vec::new();
+            let _ = s.read_to_end(&mut bytes);
+            decode_shell_output(&bytes)
         })
     });
 
     let deadline = Instant::now() + Duration::from_secs(EXEC_TIMEOUT_SECS);
-    while child.try_wait()?.is_none() {
+    let exit_status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if Instant::now() > deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(format!("Error: command timed out ({EXEC_TIMEOUT_SECS}s)"));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("command timed out ({EXEC_TIMEOUT_SECS}s)"),
+            ));
         }
         thread::sleep(Duration::from_millis(50));
-    }
+    };
 
     let out = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     let err = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
 
+    let failed = !exit_status.success();
+    let exit_code = exit_status.code();
+
     let res = match (out.is_empty(), err.is_empty()) {
-        (true, true) => return Ok("(completed with no output)".into()),
+        (true, true) => {
+            if failed {
+                let code_str = exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+                return Err(io::Error::other(format!(
+                    "command failed with exit code {code_str} (no output)"
+                )));
+            }
+            return Ok("(completed with no output)".into());
+        }
         (false, true) => out,
         (true, false) => err,
         (false, false) => format!("{out}\n[stderr]\n{err}"),
     };
 
     let cleaned = strip_ansi_codes(&res);
-    Ok(truncate_head_tail(&cleaned, max_bytes as usize))
+    let mut final_out = truncate_head_tail(&cleaned, max_bytes as usize);
+    if failed {
+        let code_str = exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
+        final_out.push_str(&format!("\n[exit code: {code_str}]"));
+    }
+    Ok(final_out)
 }
 
 /// Strips ANSI CSI/OSC escape sequences (colors, cursor movement, hyperlinks) from terminal output
