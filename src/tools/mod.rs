@@ -131,6 +131,7 @@ pub fn get_firecrawl_api_key() -> Option<String> {
 
 pub const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
 pub const MAX_CONSECUTIVE_TOOL_ERRORS: usize = 4;
+pub const MAX_SAME_FILE_READS: usize = 5;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutcome {
@@ -148,6 +149,17 @@ pub struct ToolLoopGuard {
     recent_sigs: Vec<(String, String)>,
     consecutive_err_tool: Option<String>,
     consecutive_err_count: usize,
+    file_read_counts: std::collections::HashMap<String, usize>,
+}
+
+fn extract_normalized_path(args: &str) -> Option<(String, String)> {
+    let val = serde_json::from_str::<serde_json::Value>(args).ok()?;
+    let raw = val.get("path")?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let norm = raw.replace('\\', "/").to_ascii_lowercase();
+    Some((raw.to_string(), norm))
 }
 
 impl ToolLoopGuard {
@@ -161,6 +173,22 @@ impl ToolLoopGuard {
             return Err(format!(
                 "Tool '{name}' failed {MAX_CONSECUTIVE_TOOL_ERRORS} times in a row. Stop repeating the same approach, inspect the error, or ask the user."
             ));
+        }
+
+        if matches!(name, "edit_file" | "write_file")
+            && let Some((_, norm)) = extract_normalized_path(args)
+        {
+            self.file_read_counts.remove(&norm);
+        } else if name == "read_file"
+            && let Some((raw, norm)) = extract_normalized_path(args)
+        {
+            let count = self.file_read_counts.entry(norm).or_insert(0);
+            *count += 1;
+            if *count > MAX_SAME_FILE_READS {
+                return Err(format!(
+                    "File '{raw}' was already read {MAX_SAME_FILE_READS} times in this turn without edits. Stop re-reading it and either apply your change or summarize your findings."
+                ));
+            }
         }
 
         self.steps += 1;

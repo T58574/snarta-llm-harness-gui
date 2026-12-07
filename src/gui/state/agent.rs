@@ -153,6 +153,20 @@ impl AppState {
                 AgentEvent::CwdChanged(new_cwd) => {
                     self.paths.cwd = new_cwd;
                 }
+                AgentEvent::UsageUpdate {
+                    prompt_tokens,
+                    completion_tokens,
+                    gen_tps,
+                } => {
+                    if gen_tps > 0.0 {
+                        self.vram.tps = gen_tps;
+                    }
+                    if let Some(pt) = prompt_tokens {
+                        self.workspace.used_ctx =
+                            pt.saturating_add(completion_tokens.unwrap_or(0));
+                        stream_had_delta = true;
+                    }
+                }
                 AgentEvent::TurnComplete {
                     turn,
                     gen_tps,

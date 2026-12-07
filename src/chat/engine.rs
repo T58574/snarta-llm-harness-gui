@@ -53,6 +53,11 @@ pub enum AgentEvent {
     },
     MemoryNotice(String),
     CwdChanged(PathBuf),
+    UsageUpdate {
+        prompt_tokens: Option<u32>,
+        completion_tokens: Option<u32>,
+        gen_tps: f64,
+    },
     TurnComplete {
         turn: ChatTurn,
         gen_tps: f64,
@@ -110,6 +115,7 @@ fn run_agent_loop(
     let mut last_completion_tokens = None;
     let mut overflow_retries: u8 = 0;
     let mut empty_response_retries: u8 = 0;
+    let mut consecutive_read_only_calls: u32 = 0;
 
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -132,12 +138,18 @@ fn run_agent_loop(
         if config.max_ctx_tokens > 0 {
             let est_tokens = estimate_messages_tokens(&messages)
                 .max(last_prompt_tokens.unwrap_or(0));
-            let soft_threshold = (config.max_ctx_tokens as f64 * 0.65) as u32;
-            let hard_threshold = (config.max_ctx_tokens as f64 * 0.82) as u32;
-            if est_tokens >= hard_threshold {
-                prune_old_tool_results(&mut messages, 2, 250, true);
+            let soft_threshold = (config.max_ctx_tokens as f64 * 0.72) as u32;
+            let hard_threshold = (config.max_ctx_tokens as f64 * 0.88) as u32;
+            let reclaimed = if est_tokens >= hard_threshold {
+                prune_old_tool_results(&mut messages, 4, 300, true)
             } else if est_tokens >= soft_threshold {
-                prune_old_tool_results(&mut messages, 4, 600, false);
+                prune_old_tool_results(&mut messages, 6, 600, false)
+            } else {
+                0
+            };
+            if reclaimed > 0 {
+                // Clear stale pre-prune prompt token peak so we don't keep pruning on every step.
+                last_prompt_tokens = None;
             }
         }
 
@@ -215,6 +227,11 @@ fn run_agent_loop(
                     last_gen_tps = gen_tps;
                     last_prompt_tokens = prompt_tokens;
                     last_completion_tokens = completion_tokens;
+                    let _ = tx.send(AgentEvent::UsageUpdate {
+                        prompt_tokens,
+                        completion_tokens,
+                        gen_tps,
+                    });
 
                     if !content.is_empty() {
                         step_content = content;
@@ -493,15 +510,45 @@ fn run_agent_loop(
                 "function": fn_call,
             }));
             let mut content_for_model = out.output;
-            if call_idx + 1 == step_tool_calls.len() && config.max_tool_steps > 0 {
-                let remaining = config.max_tool_steps.saturating_sub(tool_guard.steps);
-                if remaining == 0 {
-                    content_for_model.push_str(
-                        "\n\n[System note: Tool step limit reached. Tools are now disabled for this turn. Do NOT output <tool_call> tags; summarize your findings and current status for the user.]",
-                    );
-                } else if config.max_tool_steps >= 4 && (remaining == 2 || remaining == 1) {
+            if matches!(
+                tc.name.as_str(),
+                "read_file" | "grep_files" | "glob_files" | "list_files"
+            ) {
+                consecutive_read_only_calls = consecutive_read_only_calls.saturating_add(1);
+            } else if matches!(
+                tc.name.as_str(),
+                "edit_file"
+                    | "write_file"
+                    | "delete_file"
+                    | "exec"
+                    | "shell_start"
+                    | "write_note"
+                    | "remember"
+            ) {
+                consecutive_read_only_calls = 0;
+            }
+
+            if call_idx + 1 == step_tool_calls.len() {
+                let mut added_limit_stop = false;
+                if config.max_tool_steps > 0 {
+                    let remaining = config.max_tool_steps.saturating_sub(tool_guard.steps);
+                    if remaining == 0 {
+                        content_for_model.push_str(
+                            "\n\n[System note: Tool step limit reached. Tools are now disabled for this turn. Do NOT output <tool_call> tags; summarize your findings and current status for the user.]",
+                        );
+                        added_limit_stop = true;
+                    } else if config.max_tool_steps >= 4 && (remaining == 2 || remaining == 1) {
+                        content_for_model.push_str(&format!(
+                            "\n\n[System note: {remaining} tool step(s) remaining in this turn — wrap up edits and verify your work.]"
+                        ));
+                    }
+                }
+                if !added_limit_stop
+                    && consecutive_read_only_calls >= 12
+                    && (consecutive_read_only_calls - 12).is_multiple_of(6)
+                {
                     content_for_model.push_str(&format!(
-                        "\n\n[System note: {remaining} tool step(s) remaining in this turn — wrap up edits and verify your work.]"
+                        "\n\n[System note: You have made {consecutive_read_only_calls} consecutive read/search calls without editing or answering. Synthesize what you found and either apply a change or reply to the user.]"
                     ));
                 }
             }
@@ -604,7 +651,7 @@ pub fn prune_old_tool_results(
             .take(80)
             .collect();
         let placeholder = format!(
-            "[Pruned {tool_name} output ({} bytes, {line_count} lines). Preview: \"{first_line}\". Re-run if needed.]",
+            "[Pruned {tool_name} output ({} bytes, {line_count} lines). Preview: \"{first_line}\". Already read earlier; avoid re-reading unless you need a specific unchecked line range.]",
             content.len()
         );
         if placeholder.len() < content.len() {

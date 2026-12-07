@@ -420,6 +420,29 @@ fn tool_loop_guard_detects_alternating_and_error_loops() {
         assert!(unlimited.allow_call("read_file", &format!("{i}"), 0).is_ok());
         unlimited.record_outcome("read_file", false);
     }
+
+    // Per-file re-read guard catches amnesia loops with shifted line ranges and resets after edit
+    let mut read_guard = ToolLoopGuard::default();
+    for i in 0..MAX_SAME_FILE_READS {
+        let args = format!(r#"{{"path":"src\\tabs.rs","start_line":{},"end_line":{}}}"#, i * 20 + 1, i * 20 + 40);
+        assert!(read_guard.allow_call("read_file", &args, 60).is_ok());
+    }
+    let blocked_read = read_guard
+        .allow_call("read_file", r#"{"path":"src/tabs.rs","start_line":1,"end_line":200}"#, 60)
+        .unwrap_err();
+    assert!(blocked_read.contains("already read"), "err: {blocked_read}");
+
+    // Editing the file resets its read counter
+    assert!(
+        read_guard
+            .allow_call("edit_file", r#"{"path":"src/tabs.rs","old_text":"a","new_text":"b"}"#, 60)
+            .is_ok()
+    );
+    assert!(
+        read_guard
+            .allow_call("read_file", r#"{"path":"src/tabs.rs","start_line":1,"end_line":50}"#, 60)
+            .is_ok()
+    );
 }
 
 #[test]

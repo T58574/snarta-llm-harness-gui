@@ -156,12 +156,20 @@ fn app_state_poll_agent_events_drains_and_commits() {
         output: "file1.txt".to_string(),
     })
     .unwrap();
+    tx.send(AgentEvent::UsageUpdate {
+        prompt_tokens: Some(4200),
+        completion_tokens: Some(150),
+        gen_tps: 32.5,
+    })
+    .unwrap();
 
     let updated = state.poll_agent_events(true);
     assert!(updated);
     assert_eq!(state.streaming_content, "Chunk 1");
     assert_eq!(state.streaming_tools.len(), 1);
     assert_eq!(state.streaming_tools[0].output, "file1.txt");
+    assert_eq!(state.workspace.used_ctx, 4350);
+    assert_eq!(state.vram.tps, 32.5);
 
     // Complete the turn
     tx.send(AgentEvent::TurnComplete {
