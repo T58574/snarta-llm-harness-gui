@@ -19,7 +19,9 @@ Zero external mandatory dependencies (pure Python standard library).
 
 import argparse
 import json
+import platform
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -84,9 +86,11 @@ class CtxStressResult:
     eval_tps: float = 0.0
     needle_code: str = ""
     needle_ok: bool = False
-    status: str = "FAIL"  # OK, OOM, LOAD_ERR, REQ_ERR
+    status: str = "FAIL"  # OK, SPILL, OOM, LOAD_ERR, REQ_ERR
     error_message: Optional[str] = None
     kv_memory_hint: Optional[str] = None
+    dedicated_vram_mb: int = 0
+    shared_vram_mb: int = 0
 
 
 def parse_context_list(raw: str) -> List[int]:
@@ -209,24 +213,50 @@ def classify_error(msg: str, logs: List[str]) -> str:
     return "LOAD_ERR"
 
 
-def extract_kv_memory_hint(logs: List[str]) -> Optional[str]:
-    kv_re = re.compile(r"(KV buffer size\s*=\s*[\d\.]+\s*[MG]iB)", re.IGNORECASE)
-    vram_re = re.compile(
-        r"(ROCm0|CUDA0|Vulkan0)\s+(?:model|KV|compute)\s+buffer size\s*=\s*([\d\.]+\s*[MG]iB)",
-        re.IGNORECASE,
+def read_windows_gpu_memory_mb() -> Tuple[int, int]:
+    """Returns (dedicated_mb, shared_mb) on Windows via PDH GPU Adapter Memory counters."""
+    if platform.system() != "Windows":
+        return 0, 0
+    ps = (
+        r'$s = Get-Counter "\GPU Adapter Memory(*)\Dedicated Usage","\GPU Adapter Memory(*)\Shared Usage" '
+        r'-ErrorAction SilentlyContinue | Select-Object -ExpandProperty CounterSamples; '
+        r'$d = ($s | Where-Object { $_.Path -like "*dedicated usage" } | Measure-Object -Property CookedValue -Sum).Sum; '
+        r'$sh = ($s | Where-Object { $_.Path -like "*shared usage" } | Measure-Object -Property CookedValue -Sum).Sum; '
+        r'"$([Math]::Round($d/1MB,0)),$([Math]::Round($sh/1MB,0))"'
     )
-    kv_found: Optional[str] = None
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10.0,
+        ).strip()
+        parts = out.splitlines()[-1].split(",")
+        return int(parts[0]), int(parts[1])
+    except Exception:
+        return 0, 0
+
+
+def extract_kv_memory_hint(logs: List[str]) -> Optional[str]:
+    model_re = re.compile(r"(?:ROCm0|CUDA0|Vulkan0)\s+model\s+buffer\s+size\s*=\s*([\d\.]+\s*[MG]iB)", re.IGNORECASE)
+    kv_re = re.compile(r"KV\s+buffer\s+size\s*=\s*([\d\.]+\s*[MG]iB)", re.IGNORECASE)
+    comp_re = re.compile(r"(?:ROCm0|CUDA0|Vulkan0)\s+compute\s+buffer\s+size\s*=\s*([\d\.]+\s*[MG]iB)", re.IGNORECASE)
+    m_sz = kv_sz = c_sz = None
     for line in logs:
-        m = kv_re.search(line)
-        if m:
-            kv_found = m.group(1)
-    if kv_found:
-        return kv_found
-    for line in logs:
-        m = vram_re.search(line)
-        if m:
-            return f"{m.group(1)} {m.group(2)}"
-    return None
+        if m_sz is None and (m := model_re.search(line)):
+            m_sz = m.group(1)
+        if m := kv_re.search(line):
+            kv_sz = m.group(1)
+        if m := comp_re.search(line):
+            c_sz = m.group(1)
+    parts = []
+    if m_sz:
+        parts.append(f"model={m_sz}")
+    if kv_sz:
+        parts.append(f"KV={kv_sz}")
+    if c_sz:
+        parts.append(f"comp={c_sz}")
+    return ", ".join(parts) if parts else None
 
 
 def run_stress_request(
@@ -474,6 +504,17 @@ def main() -> int:
     parser.add_argument("--req-timeout", type=float, default=600.0, help="Per-request prefill+eval timeout in seconds.")
     parser.add_argument("--cooldown", type=float, default=4.0, help="Seconds to wait between context steps.")
     parser.add_argument(
+        "--load-only",
+        action="store_true",
+        help="Only load the model and measure VRAM/KV buffer sizes (skip prefill/decode).",
+    )
+    parser.add_argument(
+        "--max-shared-mb",
+        type=int,
+        default=400,
+        help="Shared GPU memory threshold (MB) above which Windows VRAM spill is flagged (default: 400).",
+    )
+    parser.add_argument(
         "--no-stop-on-fail",
         action="store_true",
         help="Continue testing larger contexts even after an OOM/load failure.",
@@ -534,33 +575,49 @@ def main() -> int:
         try:
             res.load_time_sec = session.start(startup_timeout=args.startup_timeout)
             res.kv_memory_hint = extract_kv_memory_hint(session.logs)
-            print(f"  Loaded in {res.load_time_sec:.1f}s ({res.kv_memory_hint or 'KV size n/a'})", flush=True)
+            ded_mb, sh_mb = read_windows_gpu_memory_mb()
+            res.dedicated_vram_mb = ded_mb
+            res.shared_vram_mb = sh_mb
+            vram_info = f", VRAM={ded_mb}MB ded / {sh_mb}MB shared" if ded_mb > 0 else ""
+            print(f"  Loaded in {res.load_time_sec:.1f}s ({res.kv_memory_hint or 'KV size n/a'}{vram_info})", flush=True)
 
-            prompt, est_tokens = build_calibrated_haystack(args.host, args.port, target_fill, needle_code)
-            print(f"  Sending {est_tokens} prompt tokens (needle={needle_code})...", flush=True)
+            if args.load_only:
+                if sh_mb > args.max_shared_mb:
+                    res.status = "SPILL"
+                    res.error_message = f"VRAM spill to shared RAM ({sh_mb} MB)"
+                else:
+                    res.status = "OK"
+            else:
+                prompt, est_tokens = build_calibrated_haystack(args.host, args.port, target_fill, needle_code)
+                print(f"  Sending {est_tokens} prompt tokens (needle={needle_code})...", flush=True)
 
-            out = run_stress_request(
-                host=args.host,
-                port=args.port,
-                prompt=prompt,
-                max_tokens=args.max_tokens,
-                timeout_sec=args.req_timeout,
-                session=session,
-            )
-            res.actual_prompt_tokens = out["prompt_tokens"] or est_tokens
-            res.completion_tokens = out["completion_tokens"]
-            res.prefill_ms = out["prefill_ms"]
-            res.eval_ms = out["eval_ms"]
-            res.prompt_eval_tps = out["prompt_eval_tps"]
-            res.eval_tps = out["eval_tps"]
-            res.total_sec = out["total_sec"]
-            res.needle_ok = needle_code in out["content"]
-            res.status = "OK"
-            print(
-                f"  OK: pp={res.prompt_eval_tps:.1f} tok/s ({res.prefill_ms / 1000.0:.1f}s), "
-                f"tg={res.eval_tps:.2f} tok/s, needle={'PASS' if res.needle_ok else 'FAIL'}",
-                flush=True,
-            )
+                out = run_stress_request(
+                    host=args.host,
+                    port=args.port,
+                    prompt=prompt,
+                    max_tokens=args.max_tokens,
+                    timeout_sec=args.req_timeout,
+                    session=session,
+                )
+                ded2, sh2 = read_windows_gpu_memory_mb()
+                if ded2 > 0:
+                    res.dedicated_vram_mb = max(res.dedicated_vram_mb, ded2)
+                    res.shared_vram_mb = max(res.shared_vram_mb, sh2)
+                res.actual_prompt_tokens = out["prompt_tokens"] or est_tokens
+                res.completion_tokens = out["completion_tokens"]
+                res.prefill_ms = out["prefill_ms"]
+                res.eval_ms = out["eval_ms"]
+                res.prompt_eval_tps = out["prompt_eval_tps"]
+                res.eval_tps = out["eval_tps"]
+                res.total_sec = out["total_sec"]
+                res.needle_ok = needle_code in out["content"]
+                res.status = "SPILL" if res.shared_vram_mb > args.max_shared_mb else "OK"
+                print(
+                    f"  {res.status}: pp={res.prompt_eval_tps:.1f} tok/s ({res.prefill_ms / 1000.0:.1f}s), "
+                    f"tg={res.eval_tps:.2f} tok/s, needle={'PASS' if res.needle_ok else 'FAIL'}, "
+                    f"VRAM={res.dedicated_vram_mb}MB/{res.shared_vram_mb}MB shared",
+                    flush=True,
+                )
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="replace")[:300]
             res.status = classify_error(err_body, session.logs)
