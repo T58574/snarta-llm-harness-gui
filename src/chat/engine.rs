@@ -651,7 +651,7 @@ pub fn prune_old_tool_results(
             .take(80)
             .collect();
         let placeholder = format!(
-            "[Pruned {tool_name} output ({} bytes, {line_count} lines). Preview: \"{first_line}\". Already read earlier; avoid re-reading unless you need a specific unchecked line range.]",
+            "[Pruned {tool_name} output ({} bytes, {line_count} lines). Preview: \"{first_line}\". Already read; do not re-read.]",
             content.len()
         );
         if placeholder.len() < content.len() {
