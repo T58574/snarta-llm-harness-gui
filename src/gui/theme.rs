@@ -12,7 +12,6 @@ pub const FONT_UI: &str = "Onest";
 pub const FONT_MONO: &str = "Cascadia Mono";
 
 pub const TEXT_HERO: Pixels = px(24.0);
-pub const TEXT_TITLE: Pixels = px(20.0);
 pub const TEXT_BODY: Pixels = px(18.0);
 pub const TEXT_UI: Pixels = px(15.0);
 pub const TEXT_CODE: Pixels = px(14.0);
@@ -36,9 +35,6 @@ pub const COLOR_BORDER_SUBTLE: Hsla = hsla(240.0 / 360.0, 0.05, 0.125, 1.0); // 
 /// Translucent surface tokens (used sparingly for user pills, modals, popovers).
 pub const COLOR_GLASS_SURFACE: Hsla = hsla(240.0 / 360.0, 0.06, 0.105, 0.76);
 pub const COLOR_GLASS_SURFACE_USER: Hsla = hsla(240.0 / 360.0, 0.06, 0.135, 0.92);
-pub const COLOR_GLASS_SIDEBAR: Hsla = hsla(240.0 / 360.0, 0.06, 0.047, 0.96);
-pub const COLOR_GLASS_TOPBAR: Hsla = hsla(240.0 / 360.0, 0.06, 0.063, 0.94);
-pub const COLOR_GLASS_INPUT: Hsla = hsla(240.0 / 360.0, 0.06, 0.092, 0.95);
 pub const COLOR_GLASS_MODAL: Hsla = hsla(240.0 / 360.0, 0.06, 0.086, 0.98);
 pub const COLOR_BORDER_GLASS: Hsla = hsla(240.0 / 360.0, 0.05, 0.85, 0.08);
 pub const COLOR_BORDER_GLASS_STRONG: Hsla = hsla(240.0 / 360.0, 0.05, 0.85, 0.15);
@@ -50,12 +46,9 @@ pub const COLOR_ACCENT_ACTIVE: Hsla = hsla(240.0 / 360.0, 0.05, 0.84, 1.0); // #
 pub const COLOR_ACCENT_MUTED: Hsla = hsla(240.0 / 360.0, 0.06, 0.135, 1.0); // #202025
 pub const COLOR_ACCENT_SELECTION: Hsla = hsla(0.0, 0.0, 1.0, 0.18);
 
-/// Compatibility aliases for existing call sites (mapped to monochrome tokens).
+/// Compatibility aliases for modal call sites (mapped to monochrome tokens).
 pub const COLOR_ACCENT_ORANGE: Hsla = COLOR_ACCENT;
-pub const COLOR_ACCENT_ORANGE_HOVER: Hsla = COLOR_ACCENT_HOVER;
-pub const COLOR_ACCENT_ORANGE_ACTIVE: Hsla = COLOR_ACCENT_ACTIVE;
 pub const COLOR_ACCENT_ORANGE_MUTED: Hsla = COLOR_ACCENT_MUTED;
-pub const COLOR_ACCENT_ORANGE_SELECTION: Hsla = COLOR_ACCENT_SELECTION;
 
 /// Restrained semantic accents (used only for real status indicators, never decoration).
 pub const COLOR_ACCENT_BLUE: Hsla = hsla(214.0 / 360.0, 0.34, 0.64, 1.0); // #83A0C2
