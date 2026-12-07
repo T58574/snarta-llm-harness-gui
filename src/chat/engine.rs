@@ -145,7 +145,7 @@ fn run_agent_loop(
         steps.push(TurnStep::default());
         let _ = tx.send(AgentEvent::StepStarted { step_idx });
 
-        let tools = if tool_guard.steps >= config.max_tool_steps {
+        let tools = if config.max_tool_steps > 0 && tool_guard.steps >= config.max_tool_steps {
             None
         } else {
             Some(tools::active_tool_definitions_json())
@@ -493,9 +493,13 @@ fn run_agent_loop(
                 "function": fn_call,
             }));
             let mut content_for_model = out.output;
-            if call_idx + 1 == step_tool_calls.len() && config.max_tool_steps >= 4 {
+            if call_idx + 1 == step_tool_calls.len() && config.max_tool_steps > 0 {
                 let remaining = config.max_tool_steps.saturating_sub(tool_guard.steps);
-                if remaining == 2 || remaining == 1 {
+                if remaining == 0 {
+                    content_for_model.push_str(
+                        "\n\n[System note: Tool step limit reached. Tools are now disabled for this turn. Do NOT output <tool_call> tags; summarize your findings and current status for the user.]",
+                    );
+                } else if config.max_tool_steps >= 4 && (remaining == 2 || remaining == 1) {
                     content_for_model.push_str(&format!(
                         "\n\n[System note: {remaining} tool step(s) remaining in this turn — wrap up edits and verify your work.]"
                     ));

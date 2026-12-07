@@ -144,7 +144,7 @@ impl Default for LimitsConfig {
         Self {
             compact_threshold_pct: 80,
             memory_token_limit: 2048,
-            max_tool_steps: 24,
+            max_tool_steps: 0,
             max_read_file_bytes: 262_144,
             log_max_bytes: DEFAULT_LOG_MAX_BYTES,
         }

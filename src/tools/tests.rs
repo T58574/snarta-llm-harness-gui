@@ -413,6 +413,13 @@ fn tool_loop_guard_detects_alternating_and_error_loops() {
     }
     let blocked = err_guard.allow_call("edit_file", "next", 20).unwrap_err();
     assert!(blocked.contains("failed"), "blocked: {blocked}");
+
+    // max_steps = 0 means unlimited non-looping calls
+    let mut unlimited = ToolLoopGuard::default();
+    for i in 0..50 {
+        assert!(unlimited.allow_call("read_file", &format!("{i}"), 0).is_ok());
+        unlimited.record_outcome("read_file", false);
+    }
 }
 
 #[test]

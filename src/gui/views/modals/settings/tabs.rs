@@ -132,7 +132,7 @@ impl SettingsModal {
                             .gap_3()
                             .child(div().flex_1().child(Self::render_field(
                                 "Максимум шагов инструментов за ход",
-                                "Ограничение последовательных вызовов инструментов агентом",
+                                "Ограничение вызовов инструментов агентом (0 = без лимита)",
                                 &self.max_tool_steps_input,
                             )))
                             .child(div().flex_1().child(Self::render_field(

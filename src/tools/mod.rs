@@ -152,7 +152,7 @@ pub struct ToolLoopGuard {
 
 impl ToolLoopGuard {
     pub fn allow_call(&mut self, name: &str, args: &str, max_steps: u32) -> Result<(), String> {
-        if self.steps >= max_steps {
+        if max_steps > 0 && self.steps >= max_steps {
             return Err(format!("Tool step limit ({max_steps}) reached."));
         }
         if self.consecutive_err_tool.as_deref() == Some(name)
