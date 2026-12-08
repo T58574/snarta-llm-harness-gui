@@ -139,7 +139,14 @@ impl DerefMut for AppState {
 }
 
 impl AppState {
-    pub fn new(paths: AppPaths, mut cfg: Config, logger: Logger) -> Self {
+    pub fn new(mut paths: AppPaths, mut cfg: Config, logger: Logger) -> Self {
+        paths.cwd = crate::tools::security::strip_verbatim_prefix(paths.cwd);
+        if let Some(ref raw_dir) = cfg.default_working_dir
+            && let Some(resolved) =
+                resolve_existing_dir(&paths.cwd, &paths.life_dir(), raw_dir)
+        {
+            paths.cwd = resolved;
+        }
         let workspace = Workspace::new(&paths, &mut cfg);
         let server = ServerController::new(paths.clone(), cfg.clone(), logger.clone());
         let server_status = server.status().clone();
@@ -269,6 +276,14 @@ impl AppState {
         // streaming state does not leak into the new session.
         if self.is_generating {
             self.cancel_generation();
+        }
+        // Reset cwd to the configured default project directory on a fresh session
+        // so an agent's previous `change_dir` doesn't leak into new chats.
+        if let Some(ref raw_dir) = self.cfg.default_working_dir
+            && let Some(resolved) =
+                resolve_existing_dir(&self.paths.cwd, &self.paths.life_dir(), raw_dir)
+        {
+            self.paths.cwd = resolved;
         }
         let active_ctx = self.active_server_ctx();
         if self
@@ -633,11 +648,54 @@ impl AppState {
         Ok(())
     }
 
+    /// Resolves a user-entered working directory string (supporting `~` and Windows `%ENV%`
+    /// prefixes) and returns it only if it exists and is a directory.
+    pub fn resolve_configured_working_dir(&self, raw: &str) -> Option<PathBuf> {
+        resolve_existing_dir(&self.paths.cwd, &self.paths.life_dir(), raw)
+    }
+
+    /// Switches the active agent working directory (`paths.cwd`) and optionally persists it
+    /// as `cfg.default_working_dir` in `snarta.toml`.
+    pub fn set_working_dir(
+        &mut self,
+        dir: PathBuf,
+        persist_default: bool,
+    ) -> std::io::Result<()> {
+        let clean = crate::tools::security::strip_verbatim_prefix(dir);
+        if !clean.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("Директория не найдена: {}", clean.display()),
+            ));
+        }
+        self.paths.cwd = clean.clone();
+        if persist_default {
+            self.cfg.default_working_dir = Some(clean.to_string_lossy().into_owned());
+            self.save_config()?;
+        }
+        self.recalculate_used_ctx();
+        let short_name = clean
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| clean.display().to_string());
+        self.status_notice = Some(format!("Рабочая папка: {short_name}"));
+        Ok(())
+    }
+
     /// Applies an updated config, syncs server/tool state, and restarts `llama-server`
     /// if it is running and launch parameters or server endpoint changed.
     /// Returns `true` if a server restart was triggered.
     pub fn apply_updated_config(&mut self, new_cfg: Config) -> bool {
         let old_cfg = std::mem::replace(&mut self.cfg, new_cfg);
+        if old_cfg.default_working_dir != self.cfg.default_working_dir
+            && let Some(ref raw_dir) = self.cfg.default_working_dir
+            && let Some(resolved) =
+                resolve_existing_dir(&self.paths.cwd, &self.paths.life_dir(), raw_dir)
+        {
+            self.paths.cwd = resolved;
+        }
         self.server.update_config(self.cfg.clone());
         crate::tools::sync_config_keys(&self.cfg.search, &self.cfg.firecrawl);
         self.recalculate_used_ctx();
@@ -685,4 +743,14 @@ impl AppState {
         self.apply_updated_config(new_cfg);
         true
     }
+}
+
+fn resolve_existing_dir(cwd: &Path, life_dir: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved = crate::tools::security::resolve_user_path(cwd, life_dir, trimmed).ok()?;
+    let clean = crate::tools::security::strip_verbatim_prefix(resolved);
+    clean.is_dir().then_some(clean)
 }

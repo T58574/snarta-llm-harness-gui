@@ -32,6 +32,8 @@ pub const DEFAULT_KILL_LIST: &[&str] = &[
 pub struct Config {
     pub default_persona: String,
     pub active_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_working_dir: Option<String>,
     pub server: ServerConfig,
     pub vram: VramConfig,
     pub runtime: RuntimeConfig,
@@ -49,6 +51,7 @@ impl Default for Config {
         Self {
             default_persona: "default".to_string(),
             active_model: None,
+            default_working_dir: None,
             server: ServerConfig::default(),
             vram: VramConfig::default(),
             runtime: RuntimeConfig::default(),

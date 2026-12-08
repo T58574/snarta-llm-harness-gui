@@ -25,6 +25,8 @@ impl Sidebar {
         let persona = state.persona.clone();
         let is_generating = state.is_generating;
         let pending_delete = state.pending_delete_session.clone();
+        let current_cwd = state.paths.cwd.clone();
+        let (cwd_name, cwd_parent) = format_workspace_labels(&current_cwd);
 
         v_flex()
             .w(SIDEBAR_WIDTH)
@@ -54,6 +56,115 @@ impl Sidebar {
                             });
                         }
                     }),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(TEXT_META)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(COLOR_TEXT_MUTED)
+                            .px_2()
+                            .child("Рабочая папка"),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2p5()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(COLOR_BG_ELEVATED.opacity(0.65))
+                            .border_1()
+                            .border_color(COLOR_BORDER_SUBTLE)
+                            .hover(|s| s.bg(COLOR_BG_ELEVATED))
+                            .child(
+                                h_flex()
+                                    .id("sidebar-pick-workspace-dir")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .cursor_pointer()
+                                    .on_click({
+                                        let state_entity = state_entity.clone();
+                                        move |_, _, cx| {
+                                            let rx = cx.prompt_for_paths(PathPromptOptions {
+                                                files: false,
+                                                directories: true,
+                                                multiple: false,
+                                                prompt: Some(
+                                                    "Выберите рабочую папку проекта".into(),
+                                                ),
+                                            });
+                                            let state_entity = state_entity.clone();
+                                            cx.spawn(async move |cx| {
+                                                if let Ok(Ok(Some(mut paths))) = rx.await
+                                                    && let Some(dir) = paths.pop()
+                                                {
+                                                    let _ = cx.update(|cx| {
+                                                        state_entity.update(cx, |s, cx| {
+                                                            if let Err(e) =
+                                                                s.set_working_dir(dir, true)
+                                                            {
+                                                                s.status_notice = Some(format!(
+                                                                    "Ошибка выбора папки: {e}"
+                                                                ));
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    });
+                                                }
+                                            })
+                                            .detach();
+                                        }
+                                    })
+                                    .child(
+                                        icons::folder()
+                                            .size(px(14.0))
+                                            .text_color(COLOR_TEXT_SUBTLE),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .truncate()
+                                                    .text_size(TEXT_UI)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(COLOR_TEXT_PRIMARY)
+                                                    .child(cwd_name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .truncate()
+                                                    .text_size(TEXT_META)
+                                                    .text_color(COLOR_TEXT_MUTED)
+                                                    .child(cwd_parent),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                Button::new("sidebar-open-cwd-explorer")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .icon(icons::folder_open())
+                                    .on_click({
+                                        let cwd = current_cwd.clone();
+                                        move |_, _, _| {
+                                            crate::vision::open_in_explorer(&cwd);
+                                        }
+                                    }),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -239,4 +350,20 @@ fn format_msg_count(n: usize) -> String {
         "сообщений"
     };
     format!("{n} {word}")
+}
+
+fn format_workspace_labels(cwd: &std::path::Path) -> (String, String) {
+    let full = cwd.to_string_lossy().into_owned();
+    let name = cwd
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| full.clone());
+    let parent = cwd
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(full);
+    (name, parent)
 }

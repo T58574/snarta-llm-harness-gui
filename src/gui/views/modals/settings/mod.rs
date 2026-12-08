@@ -67,6 +67,7 @@ pub struct SettingsModal {
     pub shared: Rc<RefCell<SettingsState>>,
 
     // General / Limits
+    pub default_working_dir_input: Entity<InputState>,
     pub memory_token_limit_input: Entity<InputState>,
     pub compact_threshold_pct_input: Entity<InputState>,
     pub max_tool_steps_input: Entity<InputState>,
@@ -151,6 +152,11 @@ impl SettingsModal {
 
         Self {
             shared,
+            default_working_dir_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Пусто — папка запуска Snarta")
+                    .default_value(cfg.default_working_dir.clone().unwrap_or_default())
+            }),
             memory_token_limit_input: new_inp(
                 cfg.limits.memory_token_limit.to_string(),
                 window,
@@ -216,6 +222,7 @@ impl SettingsModal {
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
         let personas = state.available_personas.clone();
+        let current_cwd = state.paths.cwd.display().to_string();
 
         let (current_tab, default_persona, auto_scroll, stream_reasoning, save_notice, search_provider) = {
             let s = self.shared.borrow();
@@ -328,6 +335,7 @@ impl SettingsModal {
                         SettingsTab::General => self.render_general_tab(
                             &personas,
                             &default_persona,
+                            &current_cwd,
                             auto_scroll,
                             stream_reasoning,
                             state_entity,

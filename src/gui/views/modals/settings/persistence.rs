@@ -41,6 +41,12 @@ impl SettingsModal {
         };
 
         set_inp(
+            &self.default_working_dir_input,
+            cfg.default_working_dir.clone().unwrap_or_default(),
+            window,
+            cx,
+        );
+        set_inp(
             &self.memory_token_limit_input,
             cfg.limits.memory_token_limit.to_string(),
             window,
@@ -267,6 +273,15 @@ impl SettingsModal {
         }
 
         let read_str = |inp: &Entity<InputState>| inp.read(cx).value().trim().to_string();
+
+        let raw_working_dir = read_str(&self.default_working_dir_input);
+        if raw_working_dir.is_empty() {
+            next_cfg.default_working_dir = None;
+        } else if let Some(resolved) = state.resolve_configured_working_dir(&raw_working_dir) {
+            next_cfg.default_working_dir = Some(resolved.to_string_lossy().into_owned());
+        } else {
+            bad_fields.push("Рабочая папка (директория не найдена)");
+        }
 
         parse_int(
             &self.memory_token_limit_input,

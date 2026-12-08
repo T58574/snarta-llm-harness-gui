@@ -303,3 +303,43 @@ fn app_state_rollback_edit_scroll_and_auto_title() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn app_state_default_working_dir_initializes_persists_and_resets_on_new_session() {
+    let dir = temp_test_dir("working_dir");
+    let project_a = dir.join("project_a");
+    let project_b = dir.join("project_b");
+    let subdir = project_b.join("sub");
+    std::fs::create_dir_all(&project_a).unwrap();
+    std::fs::create_dir_all(&subdir).unwrap();
+
+    let paths = AppPaths::resolve_from(&dir, None);
+    paths.ensure_dirs().unwrap();
+    let mut cfg = Config::default();
+    cfg.default_working_dir = Some(project_a.to_string_lossy().into_owned());
+    let logger = Logger::new(paths.snarta_log_file(), 1024 * 1024);
+
+    // 1. AppState::new spawns in cfg.default_working_dir
+    let mut state = AppState::new(paths.clone(), cfg, logger);
+    assert_eq!(state.paths.cwd, project_a);
+
+    // 2. set_working_dir switches cwd and persists default_working_dir to snarta.toml
+    state.set_working_dir(project_b.clone(), true).unwrap();
+    assert_eq!(state.paths.cwd, project_b);
+    assert_eq!(
+        state.cfg.default_working_dir.as_deref(),
+        Some(project_b.to_string_lossy().as_ref())
+    );
+    let (reloaded, _) = Config::load_or_create(&paths.config_file()).unwrap();
+    assert_eq!(reloaded.default_working_dir, state.cfg.default_working_dir);
+
+    // 3. Simulated agent change_dir into subdir, then create_new_session resets back to project_b
+    state.paths.cwd = subdir.clone();
+    state.create_new_session();
+    assert_eq!(state.paths.cwd, project_b);
+
+    // 4. Rejects nonexistent directory
+    assert!(state.set_working_dir(dir.join("missing_dir"), true).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
