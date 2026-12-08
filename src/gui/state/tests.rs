@@ -304,9 +304,9 @@ fn app_state_rollback_edit_scroll_and_auto_title() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
+#[core::prelude::v1::test]
 fn app_state_default_working_dir_initializes_persists_and_resets_on_new_session() {
-    let dir = temp_test_dir("working_dir");
+    let dir = make_test_temp_dir("working_dir");
     let project_a = dir.join("project_a");
     let project_b = dir.join("project_b");
     let subdir = project_b.join("sub");
