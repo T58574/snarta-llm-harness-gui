@@ -12,6 +12,94 @@ use gpui_component::switch::Switch;
 use gpui_component::{Sizable, Size, h_flex, v_flex};
 
 impl SettingsModal {
+    fn render_working_dir_card(&self, current_cwd: &str) -> AnyElement {
+        let pick_input = self.default_working_dir_input.clone();
+        let clear_input = self.default_working_dir_input.clone();
+
+        v_flex()
+            .p_3p5()
+            .gap_2p5()
+            .rounded_lg()
+            .bg(COLOR_BG_ELEVATED)
+            .border_1()
+            .border_color(COLOR_BORDER)
+            .child(
+                div()
+                    .text_size(rems(0.85))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(COLOR_TEXT_PRIMARY)
+                    .child("Рабочая папка по умолчанию (проект)"),
+            )
+            .child(
+                div()
+                    .text_size(rems(0.75))
+                    .text_color(COLOR_TEXT_MUTED)
+                    .child("Стартовая папка, в которой запускаются инструменты модели (exec, read_file, glob_files и др.). Это не изоляция — модель всё ещё может работать с другими путями."),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .bg(COLOR_BG_INPUT)
+                            .rounded_md()
+                            .child(Input::new(&self.default_working_dir_input)),
+                    )
+                    .child(
+                        Button::new("pick-default-working-dir-btn")
+                            .outline()
+                            .with_size(Size::Small)
+                            .icon(icons::folder_open())
+                            .label("Выбрать…")
+                            .on_click(move |_, window, cx| {
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Выберите рабочую папку по умолчанию".into()),
+                                });
+                                let input = pick_input.clone();
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        if let Ok(Ok(Some(mut paths))) = rx.await
+                                            && let Some(dir) = paths.pop()
+                                        {
+                                            let clean =
+                                                crate::tools::security::strip_verbatim_prefix(dir);
+                                            let val = clean.to_string_lossy().into_owned();
+                                            let _ = cx.update(|window, cx| {
+                                                input.update(cx, |s, cx| {
+                                                    s.set_value(val, window, cx);
+                                                });
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                            }),
+                    )
+                    .child(
+                        Button::new("clear-default-working-dir-btn")
+                            .ghost()
+                            .with_size(Size::Small)
+                            .label("Сбросить")
+                            .on_click(move |_, window, cx| {
+                                clear_input.update(cx, |s, cx| {
+                                    s.set_value(String::new(), window, cx);
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(rems(0.72))
+                    .text_color(COLOR_TEXT_MUTED)
+                    .child(format!("Сейчас активна: {current_cwd}")),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_general_tab(
         &mut self,
         personas: &[crate::persona::Persona],
@@ -23,100 +111,7 @@ impl SettingsModal {
     ) -> AnyElement {
         v_flex()
             .gap_4()
-            .child(
-                v_flex()
-                    .p_3p5()
-                    .gap_2p5()
-                    .rounded_lg()
-                    .bg(COLOR_BG_ELEVATED)
-                    .border_1()
-                    .border_color(COLOR_BORDER)
-                    .child(
-                        div()
-                            .text_size(rems(0.85))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(COLOR_TEXT_PRIMARY)
-                            .child("Рабочая папка по умолчанию (проект)"),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.75))
-                            .text_color(COLOR_TEXT_MUTED)
-                            .child("Стартовая папка, в которой запускаются инструменты модели (exec, read_file, glob_files и др.). Это не изоляция — модель всё ещё может работать с другими путями."),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .bg(COLOR_BG_INPUT)
-                                    .rounded_md()
-                                    .child(Input::new(&self.default_working_dir_input)),
-                            )
-                            .child(
-                                Button::new("pick-default-working-dir-btn")
-                                    .outline()
-                                    .with_size(Size::Small)
-                                    .icon(icons::folder_open())
-                                    .label("Выбрать…")
-                                    .on_click({
-                                        let input = self.default_working_dir_input.clone();
-                                        move |_, window, cx| {
-                                            let rx = cx.prompt_for_paths(PathPromptOptions {
-                                                files: false,
-                                                directories: true,
-                                                multiple: false,
-                                                prompt: Some(
-                                                    "Выберите рабочую папку по умолчанию".into(),
-                                                ),
-                                            });
-                                            let input = input.clone();
-                                            window
-                                                .spawn(cx, async move |cx| {
-                                                    if let Ok(Ok(Some(mut paths))) = rx.await
-                                                        && let Some(dir) = paths.pop()
-                                                    {
-                                                        let clean =
-                                                            crate::tools::security::strip_verbatim_prefix(
-                                                                dir,
-                                                            );
-                                                        let val =
-                                                            clean.to_string_lossy().into_owned();
-                                                        let _ = cx.update(|window, cx| {
-                                                            input.update(cx, |s, cx| {
-                                                                s.set_value(val, window, cx);
-                                                            });
-                                                        });
-                                                    }
-                                                })
-                                                .detach();
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new("clear-default-working-dir-btn")
-                                    .ghost()
-                                    .with_size(Size::Small)
-                                    .label("Сбросить")
-                                    .on_click({
-                                        let input = self.default_working_dir_input.clone();
-                                        move |_, window, cx| {
-                                            input.update(cx, |s, cx| {
-                                                s.set_value(String::new(), window, cx);
-                                            });
-                                        }
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(rems(0.72))
-                            .text_color(COLOR_TEXT_MUTED)
-                            .child(format!("Сейчас активна: {current_cwd}")),
-                    ),
-            )
+            .child(self.render_working_dir_card(current_cwd))
             .child(
                 v_flex()
                     .p_3p5()
