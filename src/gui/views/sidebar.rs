@@ -267,28 +267,16 @@ impl Sidebar {
                             .gap_2()
                             .cursor_pointer()
                             .on_click(move |_, _, cx| {
-                                let rx = cx.prompt_for_paths(PathPromptOptions {
-                                    files: false,
-                                    directories: true,
-                                    multiple: false,
-                                    prompt: Some("Выберите рабочую папку проекта".into()),
-                                });
-                                let state_entity = pick_state.clone();
-                                cx.spawn(async move |cx: &mut AsyncApp| {
-                                    if let Ok(Ok(Some(mut paths))) = rx.await
-                                        && let Some(dir) = paths.pop()
-                                    {
-                                        let _ = state_entity.update(cx, |s, cx| {
-                                            if let Err(e) = s.set_working_dir(dir, true) {
-                                                s.status_notice = Some(format!(
-                                                    "Ошибка выбора папки: {e}"
-                                                ));
-                                            }
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .detach();
+                                if let Some(dir) = crate::vision::pick_folder_dialog() {
+                                    pick_state.update(cx, |s, cx| {
+                                        if let Err(e) = s.set_working_dir(dir, true) {
+                                            s.status_notice = Some(format!(
+                                                "Ошибка выбора папки: {e}"
+                                            ));
+                                        }
+                                        cx.notify();
+                                    });
+                                }
                             })
                             .child(
                                 icons::folder()

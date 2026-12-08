@@ -54,29 +54,14 @@ impl SettingsModal {
                             .icon(icons::folder_open())
                             .label("Выбрать…")
                             .on_click(move |_, window, cx| {
-                                let rx = cx.prompt_for_paths(PathPromptOptions {
-                                    files: false,
-                                    directories: true,
-                                    multiple: false,
-                                    prompt: Some("Выберите рабочую папку по умолчанию".into()),
-                                });
-                                let input = pick_input.clone();
-                                window
-                                    .spawn(cx, async move |cx: &mut AsyncWindowContext| {
-                                        if let Ok(Ok(Some(mut paths))) = rx.await
-                                            && let Some(dir) = paths.pop()
-                                        {
-                                            let clean =
-                                                crate::tools::security::strip_verbatim_prefix(dir);
-                                            let val = clean.to_string_lossy().into_owned();
-                                            let _ = cx.update(|window, cx| {
-                                                input.update(cx, |s, cx| {
-                                                    s.set_value(val, window, cx);
-                                                });
-                                            });
-                                        }
-                                    })
-                                    .detach();
+                                if let Some(dir) = crate::vision::pick_folder_dialog() {
+                                    let clean =
+                                        crate::tools::security::strip_verbatim_prefix(dir);
+                                    let val = clean.to_string_lossy().into_owned();
+                                    pick_input.update(cx, |s, cx| {
+                                        s.set_value(val, window, cx);
+                                    });
+                                }
                             }),
                     )
                     .child(
