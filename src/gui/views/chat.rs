@@ -792,8 +792,8 @@ impl ChatView {
                 let tv = if is_streaming {
                     tv.motion(
                         TextViewMotion::default()
-                            .with_stream_fade(Duration::from_millis(160))
-                            .with_stream_fade_stagger(Duration::from_millis(8)),
+                            .with_stream_fade(Duration::from_millis(400))
+                            .with_stream_fade_stagger(Duration::from_millis(30)),
                     )
                 } else {
                     tv
