@@ -62,7 +62,7 @@ impl SettingsModal {
                                 });
                                 let input = pick_input.clone();
                                 window
-                                    .spawn(cx, async move |cx| {
+                                    .spawn(cx, async move |cx: &mut AsyncWindowContext| {
                                         if let Ok(Ok(Some(mut paths))) = rx.await
                                             && let Some(dir) = paths.pop()
                                         {

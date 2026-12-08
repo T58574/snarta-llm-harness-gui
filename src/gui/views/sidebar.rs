@@ -274,19 +274,17 @@ impl Sidebar {
                                     prompt: Some("Выберите рабочую папку проекта".into()),
                                 });
                                 let state_entity = pick_state.clone();
-                                cx.spawn(async move |cx| {
+                                cx.spawn(async move |cx: &mut AsyncApp| {
                                     if let Ok(Ok(Some(mut paths))) = rx.await
                                         && let Some(dir) = paths.pop()
                                     {
-                                        let _ = cx.update(|cx| {
-                                            state_entity.update(cx, |s, cx| {
-                                                if let Err(e) = s.set_working_dir(dir, true) {
-                                                    s.status_notice = Some(format!(
-                                                        "Ошибка выбора папки: {e}"
-                                                    ));
-                                                }
-                                                cx.notify();
-                                            });
+                                        let _ = state_entity.update(cx, |s, cx| {
+                                            if let Err(e) = s.set_working_dir(dir, true) {
+                                                s.status_notice = Some(format!(
+                                                    "Ошибка выбора папки: {e}"
+                                                ));
+                                            }
+                                            cx.notify();
                                         });
                                     }
                                 })
