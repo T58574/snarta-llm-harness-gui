@@ -232,7 +232,6 @@ impl Sidebar {
         current_cwd: &std::path::Path,
     ) -> AnyElement {
         let (cwd_name, cwd_parent) = format_workspace_labels(current_cwd);
-        let explorer_cwd = current_cwd.to_path_buf();
         let pick_state = state_entity.clone();
 
         v_flex()
@@ -248,9 +247,10 @@ impl Sidebar {
             )
             .child(
                 h_flex()
+                    .id("sidebar-pick-workspace-dir")
                     .w_full()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .px_2p5()
                     .py_2()
                     .rounded_lg()
@@ -258,64 +258,63 @@ impl Sidebar {
                     .border_1()
                     .border_color(COLOR_BORDER_SUBTLE)
                     .hover(|s| s.bg(COLOR_BG_ELEVATED))
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Выберите рабочую папку проекта".into()),
+                        });
+                        let state_entity = pick_state.clone();
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            if let Ok(Ok(Some(mut paths))) = rx.await
+                                && let Some(dir) = paths.pop()
+                            {
+                                let _ = state_entity.update(cx, |s, cx| {
+                                    if let Err(e) = s.set_working_dir(dir, true) {
+                                        s.status_notice =
+                                            Some(format!("Ошибка выбора папки: {e}"));
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                    })
                     .child(
-                        h_flex()
-                            .id("sidebar-pick-workspace-dir")
+                        icons::folder()
+                            .size(px(14.0))
+                            .text_color(COLOR_TEXT_SUBTLE),
+                    )
+                    .child(
+                        v_flex()
                             .flex_1()
                             .min_w_0()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
-                                if let Some(dir) = crate::vision::pick_folder_dialog() {
-                                    pick_state.update(cx, |s, cx| {
-                                        if let Err(e) = s.set_working_dir(dir, true) {
-                                            s.status_notice = Some(format!(
-                                                "Ошибка выбора папки: {e}"
-                                            ));
-                                        }
-                                        cx.notify();
-                                    });
-                                }
-                            })
+                            .overflow_hidden()
+                            .gap_0p5()
                             .child(
-                                icons::folder()
-                                    .size(px(14.0))
-                                    .text_color(COLOR_TEXT_SUBTLE),
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(TEXT_UI)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(COLOR_TEXT_PRIMARY)
+                                    .child(cwd_name),
                             )
                             .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .truncate()
-                                            .text_size(TEXT_UI)
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(COLOR_TEXT_PRIMARY)
-                                            .child(cwd_name),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .truncate()
-                                            .text_size(TEXT_META)
-                                            .text_color(COLOR_TEXT_MUTED)
-                                            .child(cwd_parent),
-                                    ),
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(TEXT_META)
+                                    .text_color(COLOR_TEXT_MUTED)
+                                    .child(cwd_parent),
                             ),
                     )
                     .child(
-                        Button::new("sidebar-open-cwd-explorer")
-                            .ghost()
-                            .with_size(Size::XSmall)
-                            .icon(icons::folder_open())
-                            .on_click(move |_, _, _| {
-                                crate::vision::open_in_explorer(&explorer_cwd);
-                            }),
+                        icons::folder_open()
+                            .size(px(14.0))
+                            .text_color(COLOR_TEXT_MUTED),
                     ),
             )
             .into_any_element()
