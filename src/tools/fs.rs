@@ -133,7 +133,19 @@ pub fn harness_read_file(
         f.take(max_bytes).read_to_end(&mut buf)?;
         String::from_utf8_lossy(&buf).into_owned()
     } else {
-        fs::read_to_string(&target)?
+        fs::read_to_string(&target).map_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidData {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "BINARY_FILE: '{}' is not valid UTF-8 text ({total_len} bytes). Use exec or byte_offset to inspect binary files.",
+                        target.display()
+                    ),
+                )
+            } else {
+                e
+            }
+        })?
     };
     ReadLedger::global().record_read(&target);
 

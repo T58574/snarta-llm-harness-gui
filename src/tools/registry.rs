@@ -7,7 +7,7 @@ use crate::tools::plan::{
     TaskManager, TaskStatus, enter_plan_mode, exit_plan_mode, format_ask_user, is_plan_mode,
 };
 use crate::tools::search_local::{harness_glob, harness_grep};
-use crate::tools::security::resolve_user_path;
+use crate::tools::security::{resolve_user_path, strip_verbatim_prefix};
 use crate::tools::shell::{ShellJobManager, run_exec_cmd};
 use crate::tools::web_scrape::{
     FirecrawlScrapeOptions, alexandria_discover, alexandria_scrape, firecrawl_crawl,
@@ -515,7 +515,7 @@ fn run_tool(
                     format!("directory not found: {}", target.display()),
                 ));
             }
-            let canon = std::fs::canonicalize(&target).unwrap_or(target);
+            let canon = strip_verbatim_prefix(std::fs::canonicalize(&target).unwrap_or(target));
             out_meta.new_cwd = Some(canon.clone());
             Ok(format!("Current working directory: {}", canon.display()))
         }
@@ -526,17 +526,27 @@ fn run_tool(
                 .unwrap_or(".")
                 .trim();
             let dir = resolve_user_path(cwd, life_dir, raw)?;
+            if !dir.exists() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("DIRECTORY_NOT_FOUND: '{}' does not exist", dir.display()),
+                ));
+            }
+            if !dir.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("NOT_A_DIRECTORY: '{}' is not a directory", dir.display()),
+                ));
+            }
             let mut items = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let name = p
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    items.push(if p.is_dir() { format!("{name}/") } else { name });
-                }
+            for entry in std::fs::read_dir(&dir)?.flatten() {
+                let p = entry.path();
+                let name = p
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                items.push(if p.is_dir() { format!("{name}/") } else { name });
             }
             items.sort();
             const MAX_LIST_ENTRIES: usize = 120;

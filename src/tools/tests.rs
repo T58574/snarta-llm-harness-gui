@@ -497,3 +497,135 @@ fn read_file_auto_paginates_large_files_without_error() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn strips_windows_verbatim_prefixes_in_resolve_user_path() {
+    use crate::tools::security::{resolve_user_path, strip_verbatim_prefix};
+
+    assert_eq!(
+        strip_verbatim_prefix(PathBuf::from(r"\\?\C:\work\project")),
+        PathBuf::from(r"C:\work\project")
+    );
+    assert_eq!(
+        strip_verbatim_prefix(PathBuf::from("//?/C:/work/project")),
+        PathBuf::from("C:/work/project")
+    );
+    assert_eq!(
+        strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\dir")),
+        PathBuf::from(r"\\server\share\dir")
+    );
+
+    let verbatim_cwd = PathBuf::from(r"\\?\C:\work\target\release");
+    let life = PathBuf::from(r"\\?\C:\work\life");
+
+    // "." against a verbatim cwd must return a clean non-verbatim path.
+    let dot = resolve_user_path(&verbatim_cwd, &life, ".").unwrap();
+    let dot_str = dot.to_string_lossy();
+    assert!(
+        !dot_str.starts_with(r"\\?\") && !dot_str.starts_with("//?/"),
+        "dot: {dot_str}"
+    );
+
+    // Absolute verbatim input with quotes must also be stripped cleanly.
+    let abs = resolve_user_path(&verbatim_cwd, &life, r#""\\?\C:\work\app.exe""#).unwrap();
+    let abs_str = abs.to_string_lossy();
+    assert!(
+        !abs_str.starts_with(r"\\?\") && !abs_str.starts_with("//?/"),
+        "abs: {abs_str}"
+    );
+    assert!(abs_str.ends_with("app.exe"), "abs: {abs_str}");
+}
+
+#[test]
+fn list_files_glob_and_read_binary_handle_trailing_slashes_and_errors() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("snarta_fs_edge_{nanos}"));
+    // Simulate cwd inside a `target/release` directory
+    let work = base.join("target").join("release");
+    let life = base.join("life");
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    std::fs::create_dir_all(&life).unwrap();
+    std::fs::write(work.join("hello.txt"), "hello\n").unwrap();
+    std::fs::write(work.join("sub").join("nested.txt"), "nested\n").unwrap();
+    // Invalid UTF-8 bytes simulating a binary executable
+    std::fs::write(work.join("sample.exe"), b"MZ\x90\x00\xff\xfe\x00\x00").unwrap();
+
+    // 1. glob_files("**/*") inside target/release must return root and nested files
+    let glob_out = execute_tool_call(
+        &work,
+        &life,
+        &ToolCallItem {
+            id: "g1".into(),
+            name: "glob_files".into(),
+            arguments: r#"{"pattern":"**/*"}"#.into(),
+        },
+        4096,
+    )
+    .output;
+    assert!(glob_out.contains("hello.txt"), "glob_out: {glob_out}");
+    assert!(glob_out.contains("sample.exe"), "glob_out: {glob_out}");
+    assert!(glob_out.contains("sub/nested.txt"), "glob_out: {glob_out}");
+
+    // 2. list_files with and without trailing slash
+    let work_str = work.to_string_lossy().to_string();
+    let work_with_slash = format!("{work_str}{}", std::path::MAIN_SEPARATOR);
+    for (id, p) in [("l1", work_str.as_str()), ("l2", work_with_slash.as_str())] {
+        let args = serde_json::json!({ "path": p }).to_string();
+        let out = execute_tool_call(
+            &work,
+            &life,
+            &ToolCallItem {
+                id: id.into(),
+                name: "list_files".into(),
+                arguments: args,
+            },
+            4096,
+        )
+        .output;
+        assert!(out.contains("hello.txt"), "{id} ({p}): {out}");
+        assert!(out.contains("sample.exe"), "{id} ({p}): {out}");
+        assert!(!out.contains("(empty)"), "{id} ({p}): {out}");
+    }
+
+    // 3. list_files on nonexistent directory must error, not return "(empty)"
+    let missing = execute_tool_call(
+        &work,
+        &life,
+        &ToolCallItem {
+            id: "l3".into(),
+            name: "list_files".into(),
+            arguments: r#"{"path":"does_not_exist_dir"}"#.into(),
+        },
+        4096,
+    );
+    assert!(missing.is_error, "missing should error: {}", missing.output);
+    assert!(
+        missing.output.contains("DIRECTORY_NOT_FOUND"),
+        "missing: {}",
+        missing.output
+    );
+
+    // 4. read_file on binary .exe returns clear BINARY_FILE error instead of NotFound / raw UTF-8
+    let bin_path = work.join("sample.exe").to_string_lossy().to_string();
+    let bin_read = execute_tool_call(
+        &work,
+        &life,
+        &ToolCallItem {
+            id: "r_bin".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({ "path": bin_path }).to_string(),
+        },
+        4096,
+    );
+    assert!(bin_read.is_error, "bin_read should error: {}", bin_read.output);
+    assert!(
+        bin_read.output.contains("BINARY_FILE"),
+        "bin_read: {}",
+        bin_read.output
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

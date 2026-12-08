@@ -137,30 +137,85 @@ pub fn is_protected_path(target: &Path) -> bool {
     false
 }
 
-pub fn resolve_user_path(cwd: &Path, life_dir: &Path, raw: &str) -> io::Result<PathBuf> {
-    let t = raw.trim().replace('\\', "/");
-    if t.is_empty() || t == "." {
-        return Ok(cwd.to_path_buf());
+/// Strips Windows extended-length verbatim prefixes (`\\?\` or `//?/`) so paths remain
+/// compatible with mixed-separator joins, `read_dir`, and model-facing tool outputs.
+pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| s.strip_prefix("//?/UNC/"))
+    {
+        return PathBuf::from(format!(r"\\{rest}"));
     }
+    if let Some(rest) = s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix("//?/")) {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+fn expand_windows_env_prefix(raw: &str) -> String {
+    for var in ["LOCALAPPDATA", "APPDATA", "USERPROFILE"] {
+        let needle = format!("%{var}%");
+        if raw.len() >= needle.len() && raw[..needle.len()].eq_ignore_ascii_case(&needle) {
+            if let Ok(val) = std::env::var(var) {
+                return format!("{val}{}", &raw[needle.len()..]);
+            }
+        }
+    }
+    raw.to_string()
+}
+
+pub fn resolve_user_path(cwd: &Path, life_dir: &Path, raw: &str) -> io::Result<PathBuf> {
+    let unquoted = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim();
+    let expanded = expand_windows_env_prefix(unquoted);
+    let stripped_buf = strip_verbatim_prefix(PathBuf::from(&expanded));
+    let stripped = stripped_buf.to_string_lossy();
+    let clean_cwd = strip_verbatim_prefix(cwd.to_path_buf());
+    let clean_life = strip_verbatim_prefix(life_dir.to_path_buf());
+
+    let t = stripped.replace('\\', "/");
+    if t.is_empty() || t == "." {
+        return Ok(clean_cwd);
+    }
+    let to_native = |s: &str| {
+        if cfg!(windows) {
+            s.replace('/', "\\")
+        } else {
+            s.to_string()
+        }
+    };
     if t == "~" || t.starts_with("~/") {
         let h = std::env::var_os("USERPROFILE")
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)
-            .unwrap_or_else(|| cwd.to_path_buf());
-        return Ok(if t == "~" { h } else { h.join(&t[2..]) });
+            .map(strip_verbatim_prefix)
+            .unwrap_or_else(|| clean_cwd.clone());
+        return Ok(if t == "~" {
+            h
+        } else {
+            h.join(to_native(&t[2..]))
+        });
     }
     if let Some(sub) = t.strip_prefix("life/") {
-        return Ok(life_dir.join(sub));
+        return Ok(clean_life.join(to_native(sub)));
     }
-    let p = PathBuf::from(&t);
-    if p.is_absolute() || t.contains(':') {
+    let normalized = to_native(&t);
+    let p = PathBuf::from(&normalized);
+    let is_win_drive = t.len() >= 2
+        && t.as_bytes()[0].is_ascii_alphabetic()
+        && t.as_bytes()[1] == b':';
+    if p.is_absolute() || is_win_drive {
         return Ok(p);
     }
-    let in_cwd = cwd.join(&t);
+    let in_cwd = clean_cwd.join(&normalized);
     if in_cwd.exists() {
         return Ok(in_cwd);
     }
-    let in_life = life_dir.join(&t);
+    let in_life = clean_life.join(&normalized);
     if in_life.exists() {
         return Ok(in_life);
     }

@@ -132,6 +132,7 @@ fn collect_glob_entries(
 
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
+        Err(e) if depth == 0 => return Err(e),
         Err(_) => return Ok(()),
     };
 
@@ -413,6 +414,7 @@ fn walk_and_grep(
 
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
+        Err(e) if dir == root => return Err(e),
         Err(_) => return Ok(()),
     };
 
