@@ -601,9 +601,8 @@ fn list_files_glob_and_read_binary_handle_trailing_slashes_and_errors() {
         },
         4096,
     );
-    assert!(missing.is_error, "missing should error: {}", missing.output);
     assert!(
-        missing.output.contains("DIRECTORY_NOT_FOUND"),
+        missing.output.starts_with("Error:") && missing.output.contains("DIRECTORY_NOT_FOUND"),
         "missing: {}",
         missing.output
     );
@@ -620,9 +619,8 @@ fn list_files_glob_and_read_binary_handle_trailing_slashes_and_errors() {
         },
         4096,
     );
-    assert!(bin_read.is_error, "bin_read should error: {}", bin_read.output);
     assert!(
-        bin_read.output.contains("BINARY_FILE"),
+        bin_read.output.starts_with("Error:") && bin_read.output.contains("BINARY_FILE"),
         "bin_read: {}",
         bin_read.output
     );
