@@ -264,9 +264,33 @@ impl Default for FirecrawlConfig {
 pub struct TelegramConfig {
     pub enabled: bool,
     pub bot_token: String,
+    #[serde(deserialize_with = "deserialize_chat_ids")]
     pub allowed_chat_ids: Vec<i64>,
     pub poll_timeout_secs: u64,
     pub edit_interval_ms: u64,
+    /// Optional explicit proxy URL (e.g. `http://127.0.0.1:10809`).
+    /// When empty, env vars (`HTTPS_PROXY`/`ALL_PROXY`) and Windows WinINET
+    /// system proxy settings are detected automatically.
+    pub proxy_url: String,
+}
+
+/// Accepts `allowed_chat_ids = 123456789` (single id) as well as
+/// `allowed_chat_ids = [123456789, ...]`. TOML has no implicit coercion,
+/// so a bare scalar otherwise fails `toml::from_str` and aborts startup.
+fn deserialize_chat_ids<'de, D>(deserializer: D) -> Result<Vec<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(i64),
+        Many(Vec<i64>),
+    }
+    match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(id) => Ok(vec![id]),
+        OneOrMany::Many(ids) => Ok(ids),
+    }
 }
 
 impl Default for TelegramConfig {
@@ -277,6 +301,7 @@ impl Default for TelegramConfig {
             allowed_chat_ids: Vec::new(),
             poll_timeout_secs: 25,
             edit_interval_ms: 900,
+            proxy_url: String::new(),
         }
     }
 }
@@ -532,6 +557,33 @@ mod tests {
         let mut bad_poll = Config::default();
         bad_poll.telegram.poll_timeout_secs = 60;
         assert!(bad_poll.validate().is_err());
+    }
+
+    #[test]
+    fn telegram_allowed_chat_ids_accepts_scalar_and_array() {
+        let scalar = r#"
+[telegram]
+enabled = true
+bot_token = "token"
+allowed_chat_ids = 123456789
+"#;
+        let cfg: Config = toml::from_str(scalar).unwrap();
+        assert_eq!(cfg.telegram.allowed_chat_ids, vec![123456789]);
+
+        let array = r#"
+[telegram]
+enabled = true
+bot_token = "token"
+allowed_chat_ids = [123456789, -1001234567890]
+"#;
+        let cfg: Config = toml::from_str(array).unwrap();
+        assert_eq!(cfg.telegram.allowed_chat_ids, vec![123456789, -1001234567890]);
+
+        let mut cfg = Config::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.bot_token = "token".into();
+        cfg.telegram.allowed_chat_ids = vec![123456789];
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

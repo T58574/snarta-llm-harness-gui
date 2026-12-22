@@ -642,8 +642,7 @@ impl AppState {
             .any(|n| n.trim().eq_ignore_ascii_case(clean))
         {
             self.cfg.prepare.never_list.push(clean.to_string());
-            let cfg_path = self.paths.config_file();
-            let _ = self.cfg.save(&cfg_path);
+            let _ = self.save_config();
         }
         self.prepare_last_result = Some(format!(
             "Процесс {clean} добавлен в never_list (больше не предлагается)."
@@ -854,7 +853,7 @@ impl AppState {
     }
 }
 
-fn resolve_existing_dir(cwd: &Path, life_dir: &Path, raw: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_existing_dir(cwd: &Path, life_dir: &Path, raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;

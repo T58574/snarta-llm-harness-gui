@@ -6,6 +6,7 @@
 //! convert the model's Markdown into Telegram's safe HTML subset.
 
 /// Telegram's hard limit on a single message, in characters.
+#[cfg_attr(not(test), allow(dead_code))]
 pub const MAX_MESSAGE_LEN: usize = 4096;
 
 /// Upper bound for the single editable status message: shorter than the real
@@ -54,19 +55,13 @@ pub fn split_message(text: &str, limit: usize) -> Vec<String> {
     let mut rest = text;
     while rest.chars().count() > limit {
         let take: String = rest.chars().take(limit).collect();
-        let split_at = take
+        let split_byte = take
             .rfind("\n\n")
             .or_else(|| take.rfind('\n'))
             .or_else(|| take.rfind(' '))
             .filter(|&idx| idx > 0)
-            .unwrap_or(limit);
-        // A split right after a newline/space leaves a clean next chunk;
-        // when falling back to a hard cut keep `split_at` as-is.
-        let (chunk, remainder) = if split_at < limit {
-            rest.split_at(split_at)
-        } else {
-            rest.split_at(byte_index_of_nth_char(rest, limit))
-        };
+            .unwrap_or(take.len());
+        let (chunk, remainder) = rest.split_at(split_byte);
         let chunk = chunk.trim_end();
         if !chunk.is_empty() {
             chunks.push(chunk.to_string());
@@ -84,11 +79,6 @@ pub fn split_message(text: &str, limit: usize) -> Vec<String> {
     } else {
         chunks
     }
-}
-
-/// Byte offset of the `n`-th char boundary (0-based count of chars consumed).
-fn byte_index_of_nth_char(s: &str, n: usize) -> usize {
-    s.char_indices().nth(n).map(|(i, _)| i).unwrap_or(s.len())
 }
 
 /// Escape the three characters Telegram's HTML parser treats specially.
@@ -240,6 +230,17 @@ mod tests {
         let chunks = split_message(&text, MAX_MESSAGE_LEN);
         assert_eq!(chunks.len(), 3);
         assert!(chunks.iter().all(|c| c.chars().count() <= MAX_MESSAGE_LEN));
+    }
+
+    #[test]
+    fn splits_cyrillic_on_newline_instead_of_hard_cut() {
+        // Multi-byte UTF-8: byte offset of '\n' exceeds char limit (12)
+        // when text has 2-byte Cyrillic letters.
+        let text = format!("{}\n{}", "привет".repeat(1), "мир".repeat(4));
+        let chunks = split_message(&text, 12);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0], "привет");
+        assert_eq!(chunks[1], "мирмирмирмир");
     }
 
     #[test]

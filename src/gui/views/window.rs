@@ -206,6 +206,22 @@ impl MainWindow {
                     {
                         bounds_dirty.store(false, std::sync::atomic::Ordering::SeqCst);
                         state_clone.update(cx, |s, _| {
+                            // Pull manual edits (e.g. [telegram]) from disk first,
+                            // then re-apply the bounds already in memory so a
+                            // plain save_config() never clobbers them.
+                            let bounds = (
+                                s.cfg.ui.window_width,
+                                s.cfg.ui.window_height,
+                                s.cfg.ui.window_x,
+                                s.cfg.ui.window_y,
+                                s.cfg.ui.window_maximized,
+                            );
+                            let _ = s.reload_config_if_changed();
+                            s.cfg.ui.window_width = bounds.0;
+                            s.cfg.ui.window_height = bounds.1;
+                            s.cfg.ui.window_x = bounds.2;
+                            s.cfg.ui.window_y = bounds.3;
+                            s.cfg.ui.window_maximized = bounds.4;
                             let _ = s.save_config();
                         });
                     }
