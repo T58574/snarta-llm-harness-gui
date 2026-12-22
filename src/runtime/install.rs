@@ -8,6 +8,7 @@ use std::time::Duration;
 pub const SERVER_EXE_NAME: &str = "llama-server.exe";
 pub const HIP_BACKEND_DLL: &str = "ggml-hip.dll";
 pub const ROCBLAS_DLL: &str = "rocblas.dll";
+pub const CUDA_BACKEND_DLL: &str = "ggml-cuda.dll";
 pub const VULKAN_BACKEND_DLL: &str = "ggml-vulkan.dll";
 pub const DOWNLOAD_TIMEOUT_SECS: u64 = 600;
 pub const STREAM_CHUNK_BYTES: usize = 64 * 1024;
@@ -97,8 +98,12 @@ pub fn list_installed(runtime_dir: &Path) -> io::Result<Vec<InstalledBuild>> {
                 || find_file_recursive(&path, ROCBLAS_DLL).is_some()
                 || name.to_ascii_lowercase().contains("rocm")
                 || name.to_ascii_lowercase().contains("hip");
+            let is_cuda = find_file_recursive(&path, CUDA_BACKEND_DLL).is_some()
+                || name.to_ascii_lowercase().contains("cuda");
             let backend = if is_hip {
                 BackendKind::RocmHip
+            } else if is_cuda {
+                BackendKind::Cuda
             } else {
                 BackendKind::Vulkan
             };
@@ -119,8 +124,11 @@ pub fn list_installed(runtime_dir: &Path) -> io::Result<Vec<InstalledBuild>> {
     {
         let is_hip = find_file_recursive(runtime_dir, HIP_BACKEND_DLL).is_some()
             || find_file_recursive(runtime_dir, ROCBLAS_DLL).is_some();
+        let is_cuda = find_file_recursive(runtime_dir, CUDA_BACKEND_DLL).is_some();
         let backend = if is_hip {
             BackendKind::RocmHip
+        } else if is_cuda {
+            BackendKind::Cuda
         } else {
             BackendKind::Vulkan
         };
@@ -172,6 +180,26 @@ where
     let extract_res = extract_zip_safe(&tmp_zip, &staging_dir);
     let _ = fs::remove_file(&tmp_zip);
     extract_res?;
+
+    if let Some(ref companion_url) = candidate.companion_url {
+        let companion_zip = runtime_dir.join(format!(".{}.cudart.zip", candidate.build_id));
+        download_with_progress(
+            companion_url,
+            &companion_zip,
+            candidate.companion_size_bytes,
+            |downloaded, total, pct| {
+                on_progress(InstallProgress::Downloading {
+                    downloaded,
+                    total,
+                    pct,
+                });
+            },
+        )?;
+        on_progress(InstallProgress::Extracting);
+        let c_res = extract_zip_safe(&companion_zip, &staging_dir);
+        let _ = fs::remove_file(&companion_zip);
+        c_res?;
+    }
 
     on_progress(InstallProgress::Verifying);
     let verify_res = verify_staged(&staging_dir, candidate.backend);
@@ -340,6 +368,7 @@ pub fn check_required_files(dir: &Path, backend: BackendKind) -> io::Result<()> 
     }
     let required: &[&str] = match backend {
         BackendKind::RocmHip => &[HIP_BACKEND_DLL, ROCBLAS_DLL],
+        BackendKind::Cuda => &[CUDA_BACKEND_DLL],
         BackendKind::Vulkan => &[VULKAN_BACKEND_DLL],
     };
     for dll in required {
@@ -370,6 +399,7 @@ pub fn verify_server_binary(server_exe: &Path, backend: BackendKind) -> io::Resu
     let devices_output = run_cmd_combined(server_exe, work_dir, "--list-devices", false)?;
     let has_gpu_device = match backend {
         BackendKind::RocmHip => devices_output.contains("ROCm0") || devices_output.contains("HIP"),
+        BackendKind::Cuda => devices_output.contains("CUDA0") || devices_output.contains("CUDA"),
         BackendKind::Vulkan => devices_output.contains("Vulkan0"),
     };
 
@@ -437,6 +467,9 @@ mod tests {
         fs::write(dir.join(HIP_BACKEND_DLL), b"dll").unwrap();
         fs::write(dir.join(ROCBLAS_DLL), b"dll").unwrap();
         assert!(check_required_files(&dir, BackendKind::RocmHip).is_ok());
+        assert!(check_required_files(&dir, BackendKind::Cuda).is_err());
+        fs::write(dir.join(CUDA_BACKEND_DLL), b"dll").unwrap();
+        assert!(check_required_files(&dir, BackendKind::Cuda).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 }

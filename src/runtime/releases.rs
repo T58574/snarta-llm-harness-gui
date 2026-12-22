@@ -12,6 +12,7 @@ const MAX_WEB_FALLBACK_TAGS: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     RocmHip,
+    Cuda,
     Vulkan,
 }
 
@@ -19,6 +20,7 @@ impl BackendKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::RocmHip => "rocm-hip",
+            Self::Cuda => "cuda",
             Self::Vulkan => "vulkan",
         }
     }
@@ -32,6 +34,8 @@ pub struct ReleaseCandidate {
     pub asset_name: String,
     pub download_url: String,
     pub size_bytes: u64,
+    pub companion_url: Option<String>,
+    pub companion_size_bytes: u64,
     pub backend: BackendKind,
     pub score: u32,
 }
@@ -60,22 +64,49 @@ pub fn fetch_candidates(
     vulkan_repo: &str,
     gfx_target: Option<&str>,
 ) -> io::Result<Vec<ReleaseCandidate>> {
+    fetch_candidates_for_vendor(
+        rocm_repo,
+        vulkan_repo,
+        gfx_target,
+        crate::runtime::detect_preferred_vendor(),
+    )
+}
+
+pub fn fetch_candidates_for_vendor(
+    rocm_repo: &str,
+    vulkan_repo: &str,
+    gfx_target: Option<&str>,
+    preferred_vendor: Option<u32>,
+) -> io::Result<Vec<ReleaseCandidate>> {
     let target = gfx_target.unwrap_or(DEFAULT_GFX_TARGET);
+    let is_nvidia = preferred_vendor == Some(crate::gpu::VENDOR_NVIDIA);
     let mut out = Vec::new();
     let mut errors = Vec::new();
 
-    match fetch_repo_releases(rocm_repo) {
-        Ok(rocm_releases) => {
-            out.extend(filter_releases(rocm_repo, &rocm_releases, target));
-        }
-        Err(e) => {
-            errors.push(format!("{rocm_repo}: {e}"));
+    if !is_nvidia {
+        match fetch_repo_releases(rocm_repo) {
+            Ok(rocm_releases) => {
+                out.extend(filter_releases(
+                    rocm_repo,
+                    &rocm_releases,
+                    target,
+                    preferred_vendor,
+                ));
+            }
+            Err(e) => {
+                errors.push(format!("{rocm_repo}: {e}"));
+            }
         }
     }
 
     match fetch_repo_releases(vulkan_repo) {
         Ok(vk_releases) => {
-            out.extend(filter_releases(vulkan_repo, &vk_releases, target));
+            out.extend(filter_releases(
+                vulkan_repo,
+                &vk_releases,
+                target,
+                preferred_vendor,
+            ));
         }
         Err(e) => {
             errors.push(format!("{vulkan_repo}: {e}"));
@@ -276,7 +307,41 @@ fn parse_human_size(raw: &str) -> Option<u64> {
     Some((val * mult).round() as u64)
 }
 
-fn filter_releases(repo: &str, releases: &[GhRelease], gfx_target: &str) -> Vec<ReleaseCandidate> {
+fn extract_cuda_version(name_lower: &str) -> Option<&str> {
+    let idx = name_lower.find("cuda-")?;
+    let rest = &name_lower[idx + "cuda-".len()..];
+    let end = rest.find("-x64").or_else(|| rest.find("_x64"))?;
+    let ver = &rest[..end];
+    if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        Some(ver)
+    } else {
+        None
+    }
+}
+
+fn find_cudart_companion(assets: &[GhAsset], cuda_ver: &str) -> Option<(String, u64)> {
+    let needle = format!("cuda-{cuda_ver}");
+    assets.iter().find_map(|a| {
+        let lower = a.name.to_ascii_lowercase();
+        if lower.ends_with(".zip")
+            && lower.contains("cudart")
+            && (lower.contains("win") || lower.contains("windows"))
+            && (lower.contains("-x64") || lower.contains("_x64"))
+            && lower.contains(&needle)
+        {
+            Some((a.browser_download_url.clone(), a.size))
+        } else {
+            None
+        }
+    })
+}
+
+fn filter_releases(
+    repo: &str,
+    releases: &[GhRelease],
+    gfx_target: &str,
+    preferred_vendor: Option<u32>,
+) -> Vec<ReleaseCandidate> {
     let mut candidates = Vec::new();
     for (rel_idx, rel) in releases.iter().enumerate() {
         if rel.draft {
@@ -284,8 +349,18 @@ fn filter_releases(repo: &str, releases: &[GhRelease], gfx_target: &str) -> Vec<
         }
         let recency_bonus = (10u32.saturating_sub(rel_idx as u32)) * 5;
         for asset in &rel.assets {
-            if let Some((backend, base_score)) = score_asset_name(repo, &asset.name, gfx_target) {
+            if let Some((backend, base_score)) =
+                score_asset_name_for_vendor(repo, &asset.name, gfx_target, preferred_vendor)
+            {
                 let build_id = make_build_id(&rel.tag_name, backend, gfx_target, &asset.name);
+                let (companion_url, companion_size_bytes) = if backend == BackendKind::Cuda {
+                    let lower = asset.name.to_ascii_lowercase();
+                    extract_cuda_version(&lower)
+                        .and_then(|v| find_cudart_companion(&rel.assets, v))
+                        .map_or((None, 0), |(u, s)| (Some(u), s))
+                } else {
+                    (None, 0)
+                };
                 candidates.push(ReleaseCandidate {
                     build_id,
                     repo: repo.to_string(),
@@ -293,6 +368,8 @@ fn filter_releases(repo: &str, releases: &[GhRelease], gfx_target: &str) -> Vec<
                     asset_name: asset.name.clone(),
                     download_url: asset.browser_download_url.clone(),
                     size_bytes: asset.size,
+                    companion_url,
+                    companion_size_bytes,
                     backend,
                     score: base_score + recency_bonus,
                 });
@@ -302,17 +379,27 @@ fn filter_releases(repo: &str, releases: &[GhRelease], gfx_target: &str) -> Vec<
     candidates
 }
 
+#[allow(dead_code)]
 pub fn score_asset_name(
     repo: &str,
     asset_name: &str,
     gfx_target: &str,
+) -> Option<(BackendKind, u32)> {
+    score_asset_name_for_vendor(repo, asset_name, gfx_target, Some(crate::gpu::VENDOR_AMD))
+}
+
+pub fn score_asset_name_for_vendor(
+    repo: &str,
+    asset_name: &str,
+    gfx_target: &str,
+    preferred_vendor: Option<u32>,
 ) -> Option<(BackendKind, u32)> {
     let lower = asset_name.to_ascii_lowercase();
     if !lower.ends_with(".zip") {
         return None;
     }
 
-    // Must be Windows x64, never arm64 / linux / macos / cudart / cuda / sycl / opencl
+    // Must be Windows x64, never arm64 / linux / macos / cudart / sycl / opencl
     let is_windows = lower.contains("win") || lower.contains("windows");
     let is_x64 = lower.contains("-x64") || lower.contains("_x64");
     if !is_windows || !is_x64 {
@@ -320,11 +407,27 @@ pub fn score_asset_name(
     }
 
     for forbidden in [
-        "arm64", "linux", "macos", "darwin", "ubuntu", "cuda", "cudart", "sycl", "opencl", "avx512",
+        "arm64", "linux", "macos", "darwin", "ubuntu", "cudart", "sycl", "opencl", "avx512",
     ] {
         if lower.contains(forbidden) {
             return None;
         }
+    }
+
+    let is_nvidia = preferred_vendor == Some(crate::gpu::VENDOR_NVIDIA);
+    let is_amd = preferred_vendor == Some(crate::gpu::VENDOR_AMD);
+
+    if lower.contains("cuda") {
+        if is_amd {
+            return None;
+        }
+        let cuda_bonus = match extract_cuda_version(&lower) {
+            Some(v) if v.starts_with("13.") => 20,
+            Some(v) if v.starts_with("12.") => 10,
+            _ => 0,
+        };
+        let base = if is_nvidia { 1000 } else { 400 };
+        return Some((BackendKind::Cuda, base + cuda_bonus));
     }
 
     // Reject incomplete ggml-org bin-win-rocm-* zip (lacks rocblas.dll / hipblaslt.dll)
@@ -337,7 +440,8 @@ pub fn score_asset_name(
     }
 
     let target_lower = gfx_target.to_ascii_lowercase();
-    let matches_rocm_target = lower.contains("rocm")
+    let matches_rocm_target = !is_nvidia
+        && lower.contains("rocm")
         && (lower.contains(&target_lower)
             || ((target_lower.starts_with("gfx110")
                 || target_lower == "gfx1100"
@@ -383,6 +487,14 @@ pub fn make_build_id(
                 format!("{clean_tag}-rocm-{gfx_target}-x64")
             } else {
                 format!("{clean_tag}-rocm-x64")
+            }
+        }
+        BackendKind::Cuda => {
+            let lower = asset_name.to_ascii_lowercase();
+            if let Some(ver) = extract_cuda_version(&lower) {
+                format!("{clean_tag}-cuda-{ver}-x64")
+            } else {
+                format!("{clean_tag}-cuda-x64")
             }
         }
         BackendKind::Vulkan => format!("{clean_tag}-vulkan-x64"),
@@ -431,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_gfx_target_and_cuda() {
+    fn rejects_wrong_gfx_target_and_cuda_for_amd_but_accepts_cuda_for_nvidia() {
         let gfx1151 = score_asset_name(
             "lemonade-sdk/llamacpp-rocm",
             "llama-b1354-windows-rocm-gfx1151-x64.zip",
@@ -439,12 +551,62 @@ mod tests {
         );
         assert_eq!(gfx1151, None);
 
-        let cuda = score_asset_name(
+        let cuda_amd = score_asset_name(
             "ggml-org/llama.cpp",
             "llama-b5000-bin-win-cuda-12.4-x64.zip",
             "gfx110X",
         );
-        assert_eq!(cuda, None);
+        assert_eq!(cuda_amd, None);
+
+        let cuda_nv = score_asset_name_for_vendor(
+            "ggml-org/llama.cpp",
+            "llama-b5000-bin-win-cuda-12.4-x64.zip",
+            "gfx110X",
+            Some(crate::gpu::VENDOR_NVIDIA),
+        );
+        assert_eq!(cuda_nv, Some((BackendKind::Cuda, 1010)));
+
+        let rocm_nv = score_asset_name_for_vendor(
+            "lemonade-sdk/llamacpp-rocm",
+            "llama-b1354-windows-rocm-gfx110X-x64.zip",
+            "gfx110X",
+            Some(crate::gpu::VENDOR_NVIDIA),
+        );
+        assert_eq!(rocm_nv, None);
+    }
+
+    #[test]
+    fn attaches_cudart_companion_for_matching_cuda_version() {
+        let rel = GhRelease {
+            tag_name: "b5000".to_string(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                GhAsset {
+                    name: "llama-b5000-bin-win-cuda-12.4-x64.zip".to_string(),
+                    browser_download_url: "https://example.com/llama-cuda.zip".to_string(),
+                    size: 100,
+                },
+                GhAsset {
+                    name: "cudart-llama-bin-win-cuda-12.4-x64.zip".to_string(),
+                    browser_download_url: "https://example.com/cudart.zip".to_string(),
+                    size: 200,
+                },
+            ],
+        };
+        let cands = filter_releases(
+            "ggml-org/llama.cpp",
+            &[rel],
+            "gfx110X",
+            Some(crate::gpu::VENDOR_NVIDIA),
+        );
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].backend, BackendKind::Cuda);
+        assert_eq!(
+            cands[0].companion_url.as_deref(),
+            Some("https://example.com/cudart.zip")
+        );
+        assert_eq!(cands[0].companion_size_bytes, 200);
     }
 
     #[test]

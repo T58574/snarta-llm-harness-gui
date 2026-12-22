@@ -8,3 +8,9 @@ pub fn detect_preferred_gfx() -> Option<String> {
         .ok()
         .and_then(|gpus| gpus.into_iter().find_map(|g| g.gfx_target))
 }
+
+pub fn detect_preferred_vendor() -> Option<u32> {
+    gpu::detect_gpus()
+        .ok()
+        .and_then(|gpus| gpus.first().map(|g| g.vendor_id))
+}

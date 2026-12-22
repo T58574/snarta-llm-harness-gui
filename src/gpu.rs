@@ -3,6 +3,8 @@ use std::sync::OnceLock;
 
 pub const BYTES_PER_MIB: u64 = 1024 * 1024;
 pub const VENDOR_AMD: u32 = 0x1002;
+pub const VENDOR_NVIDIA: u32 = 0x10DE;
+pub const VENDOR_INTEL: u32 = 0x8086;
 pub const VENDOR_MICROSOFT: u32 = 0x1414;
 
 static CACHED_GPUS: OnceLock<Vec<GpuInfo>> = OnceLock::new();
@@ -28,6 +30,23 @@ pub struct GpuInfo {
 impl GpuInfo {
     pub fn dedicated_vram_mib(&self) -> u64 {
         self.dedicated_vram_bytes / BYTES_PER_MIB
+    }
+
+    pub fn is_amd(&self) -> bool {
+        self.vendor_id == VENDOR_AMD
+    }
+
+    pub fn is_nvidia(&self) -> bool {
+        self.vendor_id == VENDOR_NVIDIA
+    }
+
+    pub fn vendor_label(&self) -> &'static str {
+        match self.vendor_id {
+            VENDOR_AMD => "AMD (ROCm / Vulkan)",
+            VENDOR_NVIDIA => "NVIDIA (CUDA / Vulkan)",
+            VENDOR_INTEL => "Intel (Vulkan)",
+            _ => "GPU (Vulkan)",
+        }
     }
 
     #[cfg(test)]
@@ -244,6 +263,8 @@ pub fn detect_gpus() -> io::Result<Vec<GpuInfo>> {
 pub fn detect_gpus() -> io::Result<Vec<GpuInfo>> {
     let _ = (
         VENDOR_AMD,
+        VENDOR_NVIDIA,
+        VENDOR_INTEL,
         VENDOR_MICROSOFT,
         infer_gfx_target as fn(&str, u32) -> Option<String>,
     );
@@ -262,8 +283,24 @@ mod tests {
 
     #[test]
     fn ignores_non_amd_gpu() {
-        let target = infer_gfx_target("NVIDIA GeForce RTX 4080", 0x10DE);
+        let target = infer_gfx_target("NVIDIA GeForce RTX 4080", VENDOR_NVIDIA);
         assert_eq!(target, None);
+    }
+
+    #[test]
+    fn identifies_vendor_labels() {
+        let nv = GpuInfo {
+            name: "NVIDIA GeForce RTX 4090".to_string(),
+            vendor_id: VENDOR_NVIDIA,
+            device_id: 0x2684,
+            dedicated_vram_bytes: 24_564 * BYTES_PER_MIB,
+            shared_system_bytes: 16_384 * BYTES_PER_MIB,
+            gfx_target: None,
+            luid_str: None,
+        };
+        assert!(nv.is_nvidia());
+        assert!(!nv.is_amd());
+        assert_eq!(nv.vendor_label(), "NVIDIA (CUDA / Vulkan)");
     }
 
     #[test]
