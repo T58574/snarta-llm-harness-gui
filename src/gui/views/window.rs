@@ -136,12 +136,26 @@ impl MainWindow {
         });
 
         // Background channel & worker for contextual LLM chat title generation
-        let (title_req_tx, title_req_rx) =
-            std::sync::mpsc::channel::<(String, u16, Option<String>, PathBuf, String, String)>();
+        let (title_req_tx, title_req_rx) = std::sync::mpsc::channel::<(
+            String,
+            u16,
+            Option<String>,
+            PathBuf,
+            String,
+            String,
+            bool,
+        )>();
         let (title_res_tx, title_res_rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
         std::thread::spawn(move || {
-            while let Ok((host, port, api_key, path, user_msg, assistant_msg)) =
-                title_req_rx.recv()
+            while let Ok((
+                host,
+                port,
+                api_key,
+                path,
+                user_msg,
+                assistant_msg,
+                supports_enable_thinking,
+            )) = title_req_rx.recv()
             {
                 if let Ok(title) = crate::chat::client::generate_session_title(
                     &host,
@@ -149,6 +163,7 @@ impl MainWindow {
                     api_key.as_deref(),
                     &user_msg,
                     &assistant_msg,
+                    supports_enable_thinking,
                 ) && title_res_tx.send((path, title)).is_err()
                 {
                     break;
@@ -343,6 +358,10 @@ impl MainWindow {
                                 ..
                             } = state.server_status
                         {
+                            let supports_enable_thinking = state
+                                .active_model_meta
+                                .as_ref()
+                                .is_none_or(|m| m.supports_enable_thinking);
                             let _ = title_req_tx.send((
                                 host.clone(),
                                 port,
@@ -350,6 +369,7 @@ impl MainWindow {
                                 path,
                                 user_msg,
                                 assistant_msg,
+                                supports_enable_thinking,
                             ));
                         }
                     });

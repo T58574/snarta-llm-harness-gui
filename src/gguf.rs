@@ -30,6 +30,7 @@ pub struct GgufMeta {
     pub context_length: u32,
     pub nextn_predict_layers: u32,
     pub supports_reasoning: bool,
+    pub supports_enable_thinking: bool,
     pub reasoning_mode: ReasoningMode,
     pub supported_reasoning_efforts: Option<Vec<String>>,
 }
@@ -104,6 +105,7 @@ pub fn scan_models_dir(models_dir: &Path) -> io::Result<Vec<GgufMeta>> {
                         context_length: 32768,
                         nextn_predict_layers: 0,
                         supports_reasoning: reasoning_mode != ReasoningMode::None,
+                        supports_enable_thinking: true,
                         reasoning_mode,
                         supported_reasoning_efforts: None,
                     }
@@ -255,6 +257,7 @@ pub fn parse_gguf_reader<R: Read>(
     };
     let reasoning_mode = detect_reasoning_mode(chat_template, &arch, file_name);
     let supports_reasoning = reasoning_mode != ReasoningMode::None;
+    let supports_enable_thinking = chat_template.is_none_or(|t| t.contains("enable_thinking"));
     let supported_reasoning_efforts = detect_supported_reasoning_efforts(chat_template);
     Ok(GgufMeta {
         file_name: file_name.to_string(),
@@ -269,6 +272,7 @@ pub fn parse_gguf_reader<R: Read>(
         context_length,
         nextn_predict_layers,
         supports_reasoning,
+        supports_enable_thinking,
         reasoning_mode,
         supported_reasoning_efforts,
     })
@@ -313,7 +317,8 @@ pub fn detect_reasoning_mode(
 }
 
 /// Extracts an explicit allow-list of `reasoning_effort` values from a Jinja chat template
-/// (e.g. Qwen4's `reasoning_effort not in ('xhigh', 'high', 'low', 'off')`).
+/// (e.g. Qwen4's `reasoning_effort not in ('xhigh', 'high', 'low', 'off')` or Muse Glimmer's
+/// `reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}`).
 pub fn detect_supported_reasoning_efforts(chat_template: Option<&str>) -> Option<Vec<String>> {
     let tpl = chat_template?;
     let mut rest = tpl;
@@ -344,7 +349,37 @@ pub fn detect_supported_reasoning_efforts(chat_template: Option<&str>) -> Option
         }
         rest = after;
     }
+    if let Some(map_idx) = tpl.find("reasoning_effort_map") {
+        let after_map = tpl[map_idx + "reasoning_effort_map".len()..].trim_start();
+        if let Some(after_eq) = after_map.strip_prefix('=') {
+            let after_eq = after_eq.trim_start();
+            if let Some(after_brace) = after_eq.strip_prefix('{')
+                && let Some(end_idx) = after_brace.find('}')
+            {
+                let keys = parse_dict_keys(&after_brace[..end_idx]);
+                if !keys.is_empty() {
+                    return Some(keys);
+                }
+            }
+        }
+    }
     None
+}
+
+fn parse_dict_keys(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in s.split(',') {
+        let Some((key_part, _)) = entry.split_once(':') else {
+            continue;
+        };
+        let keys = parse_quoted_tokens(key_part);
+        if let Some(k) = keys.into_iter().next()
+            && !out.contains(&k)
+        {
+            out.push(k);
+        }
+    }
+    out
 }
 
 fn parse_quoted_tokens(s: &str) -> Vec<String> {
@@ -372,10 +407,21 @@ fn parse_quoted_tokens(s: &str) -> Vec<String> {
 }
 
 /// Maps a requested `reasoning_effort` onto the closest value accepted by the model's
-/// chat template (if the template restricts the allowed set, e.g. Qwen4 omitting `"medium"`).
+/// chat template (if the template restricts the allowed set, e.g. Qwen4 omitting `"medium"`
+/// or Muse Glimmer omitting `"off"`).
 pub fn resolve_reasoning_effort(requested: &str, supported: Option<&[String]>) -> String {
     let req = requested.trim().to_ascii_lowercase();
     if req.is_empty() || req == "off" {
+        if let Some(allowed) = supported.filter(|list| !list.is_empty())
+            && !allowed.iter().any(|v| v == "off")
+        {
+            for cand in ["low", "minimal", "medium", "high", "xhigh"] {
+                if allowed.iter().any(|v| v == cand) {
+                    return cand.to_string();
+                }
+            }
+            return allowed[0].clone();
+        }
         return "off".to_string();
     }
     let Some(allowed) = supported.filter(|list| !list.is_empty()) else {
@@ -595,5 +641,15 @@ mod tests {
         assert_eq!(resolve_reasoning_effort("xhigh", Some(&supported)), "xhigh");
         assert_eq!(resolve_reasoning_effort("off", Some(&supported)), "off");
         assert_eq!(resolve_reasoning_effort("medium", None), "medium");
+    }
+
+    #[test]
+    fn detects_and_resolves_muse_glimmer_reasoning_effort_map() {
+        let muse_tpl = "{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}{%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}{{- raise_exception('Unsupported') -}}{%- endif -%}";
+        let supported = detect_supported_reasoning_efforts(Some(muse_tpl)).unwrap();
+        assert_eq!(supported, vec!["low", "medium", "high", "xhigh"]);
+        assert_eq!(resolve_reasoning_effort("off", Some(&supported)), "low");
+        assert_eq!(resolve_reasoning_effort("xhigh", Some(&supported)), "xhigh");
+        assert_eq!(resolve_reasoning_effort("medium", Some(&supported)), "medium");
     }
 }

@@ -222,10 +222,16 @@ pub fn build_context_messages(
                 .model
                 .as_deref()
                 .is_some_and(|m| m.to_lowercase().contains("gemma"));
-            if is_gemma {
-                text = format!("<|channel>thought\n{r}\n<channel|>\n{text}");
-            } else {
-                text = format!("<think>\n{r}\n</think>\n{text}");
+            let is_muse = session
+                .model
+                .as_deref()
+                .is_some_and(|m| m.to_lowercase().contains("muse"));
+            if !is_muse {
+                if is_gemma {
+                    text = format!("<|channel>thought\n{r}\n<channel|>\n{text}");
+                } else {
+                    text = format!("<think>\n{r}\n</think>\n{text}");
+                }
             }
         }
         let imgs = turn.effective_images();
@@ -244,6 +250,79 @@ pub fn build_context_messages(
     );
     let mut msgs = vec![("system".to_string(), sys_full, Vec::new())];
     msgs.extend(rev);
+    (msgs, sys_tok + cp_tok + used)
+}
+
+/// Builds OpenAI-format JSON messages directly, preserving reasoning traces in the native
+/// `reasoning_content` field expected by Jinja chat templates (such as Muse Glimmer 1.5).
+pub fn build_context_json_messages(
+    session: &Session,
+    system_prompt: &str,
+    max_ctx_tokens: u32,
+    max_reply_tokens: u32,
+    preserve_reasoning: bool,
+) -> (Vec<Value>, u32) {
+    let sys_tok = estimate_tokens(system_prompt) + 16;
+    let budget = max_ctx_tokens
+        .saturating_sub(max_reply_tokens)
+        .saturating_sub(sys_tok)
+        .max(256);
+    let (start_idx, cp) = match &session.last_compact {
+        Some((cov, sum)) if *cov <= session.turns.len() => {
+            (*cov, Some(format!("[Summary of the previous dialogue]\n{sum}")))
+        }
+        _ => (0, None),
+    };
+    let cp_tok = cp.as_deref().map_or(0, estimate_tokens);
+    let avail = budget.saturating_sub(cp_tok);
+
+    let mut rev: Vec<(String, String, Vec<String>, Option<String>)> = Vec::new();
+    let mut used = 0u32;
+    for turn in session.turns[start_idx..].iter().rev() {
+        let mut text = turn.content.clone();
+        if !turn.tool_traces.is_empty() {
+            let mut tr_summary = String::from("Completed tool actions in this turn:\n");
+            for tr in &turn.tool_traces {
+                let s = crate::tools::format_tool_summary(&tr.name, &tr.arguments);
+                let out_one = tr.output.lines().next().unwrap_or("done").trim();
+                let out_short: String = out_one.chars().take(120).collect();
+                tr_summary.push_str(&format!("- {s} => {out_short}\n"));
+            }
+            tr_summary.push('\n');
+            text = format!("{tr_summary}{text}");
+        }
+        let reasoning = if preserve_reasoning && turn.role == "assistant" {
+            turn.reasoning
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        let r_tok = reasoning.as_deref().map_or(0, estimate_tokens);
+        let imgs = turn.effective_images();
+        let t_tok = estimate_tokens(&text) + r_tok + 8 + (800 * imgs.len() as u32);
+        if !rev.is_empty() && used + t_tok > avail {
+            break;
+        }
+        used += t_tok;
+        rev.push((turn.role.clone(), text, imgs, reasoning));
+    }
+    rev.reverse();
+
+    let sys_full = cp.map_or_else(
+        || system_prompt.to_string(),
+        |c| format!("{system_prompt}\n\n{c}"),
+    );
+    let mut msgs = vec![json!({ "role": "system", "content": sys_full })];
+    for (r, c, imgs, reasoning) in rev {
+        let mut msg = pairs_to_json_messages(&[(r, c, imgs)]).remove(0);
+        if let Some(rc) = reasoning {
+            msg["reasoning_content"] = Value::String(rc);
+        }
+        msgs.push(msg);
+    }
     (msgs, sys_tok + cp_tok + used)
 }
 

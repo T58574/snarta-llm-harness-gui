@@ -22,6 +22,7 @@ pub struct AgentConfig {
     pub max_read_file_bytes: u64,
     pub max_tool_steps: u32,
     pub max_ctx_tokens: u32,
+    pub supports_enable_thinking: bool,
 }
 
 /// Events emitted during autonomous multi-step agent reasoning and tool execution.
@@ -170,6 +171,7 @@ fn run_agent_loop(
             messages.clone(),
             config.settings.clone(),
             tools,
+            config.supports_enable_thinking,
         );
 
         let mut step_content = String::new();

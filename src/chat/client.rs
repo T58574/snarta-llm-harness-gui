@@ -56,6 +56,7 @@ pub fn spawn_chat_stream(
     messages: Vec<Value>,
     settings: ModelSettings,
     tools: Option<Value>,
+    supports_enable_thinking: bool,
 ) -> ActiveStream {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -69,6 +70,7 @@ pub fn spawn_chat_stream(
             messages,
             &settings,
             tools,
+            supports_enable_thinking,
             &tx,
             &cancel_clone,
         );
@@ -85,6 +87,7 @@ fn run_sse_stream(
     messages: Vec<Value>,
     settings: &ModelSettings,
     tools: Option<Value>,
+    supports_enable_thinking: bool,
     tx: &Sender<StreamEvent>,
     cancel: &Arc<AtomicBool>,
 ) {
@@ -110,7 +113,7 @@ fn run_sse_stream(
         "repeat_penalty": settings.repeat_penalty,
         "max_tokens": settings.max_tokens,
     });
-    apply_reasoning_request_fields(&mut body, &settings.reasoning_effort);
+    apply_reasoning_request_fields(&mut body, &settings.reasoning_effort, supports_enable_thinking);
     if let Some(t) = tools {
         body["tools"] = t;
     }
@@ -325,6 +328,7 @@ pub fn generate_session_title(
     api_key: Option<&str>,
     user_msg: &str,
     assistant_msg: &str,
+    supports_enable_thinking: bool,
 ) -> io::Result<String> {
     if !crate::config::is_loopback_host(host) {
         return Err(io::Error::new(
@@ -337,28 +341,7 @@ pub fn generate_session_title(
         crate::server::launch::format_host_for_url(host)
     );
 
-    let user_snippet = truncate_chars(user_msg.trim(), 400);
-    let assistant_snippet = truncate_chars(assistant_msg.trim(), 400);
-    let prompt = format!(
-        "User: {user_snippet}\nAssistant: {assistant_snippet}\n\nGenerate a very short chat title (2 to 5 words) in the same language as the User message. Reply with ONLY the title, no quotes, no markdown, no trailing punctuation."
-    );
-
-    let body = json!({
-        "messages": [
-            {
-                "role": "system",
-                "content": "You generate concise 2-5 word chat titles in the user's language. Output only the plain title text with no quotes, no prefixes, and no punctuation at the end."
-            },
-            {
-                "role": "user",
-                "content": prompt
-            }
-        ],
-        "stream": false,
-        "temperature": 0.3,
-        "max_tokens": 32,
-        "chat_template_kwargs": { "enable_thinking": false }
-    });
+    let body = build_title_request_body(user_msg, assistant_msg, supports_enable_thinking);
 
     let agent = crate::server::launch::local_http_agent(Duration::from_secs(20));
     let mut req = agent.post(&url);
@@ -499,12 +482,57 @@ fn strip_raw_thought_markers(s: &str) -> String {
         .replace("<|channel|>", "")
 }
 
-fn apply_reasoning_request_fields(body: &mut Value, reasoning_effort: &str) {
+fn build_title_request_body(
+    user_msg: &str,
+    assistant_msg: &str,
+    supports_enable_thinking: bool,
+) -> Value {
+    let user_snippet = truncate_chars(user_msg.trim(), 400);
+    let assistant_snippet = truncate_chars(assistant_msg.trim(), 400);
+    let prompt = format!(
+        "User: {user_snippet}\nAssistant: {assistant_snippet}\n\nGenerate a very short chat title (2 to 5 words) in the same language as the User message. Reply with ONLY the title, no quotes, no markdown, no trailing punctuation."
+    );
+    let (max_tokens, chat_template_kwargs) = if supports_enable_thinking {
+        (32, json!({ "enable_thinking": false }))
+    } else {
+        (256, json!({ "reasoning_effort": "low" }))
+    };
+    json!({
+        "messages": [
+            {
+                "role": "system",
+                "content": "You generate concise 2-5 word chat titles in the user's language. Output only the plain title text with no quotes, no prefixes, and no punctuation at the end."
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        "stream": false,
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": chat_template_kwargs
+    })
+}
+
+fn apply_reasoning_request_fields(
+    body: &mut Value,
+    reasoning_effort: &str,
+    supports_enable_thinking: bool,
+) {
     if reasoning_effort == "off" {
-        body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        if supports_enable_thinking {
+            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        } else {
+            body["chat_template_kwargs"] = json!({ "reasoning_effort": "low" });
+        }
     } else {
         body["reasoning_effort"] = Value::String(reasoning_effort.to_string());
-        body["chat_template_kwargs"] = json!({ "enable_thinking": true });
+        if supports_enable_thinking {
+            body["chat_template_kwargs"] = json!({ "enable_thinking": true });
+        } else {
+            body["chat_template_kwargs"] = json!({ "reasoning_effort": reasoning_effort });
+        }
     }
 }
 
@@ -671,14 +699,37 @@ mod tests {
     #[test]
     fn sets_enable_thinking_kwargs_based_on_reasoning_effort() {
         let mut off_body = json!({});
-        apply_reasoning_request_fields(&mut off_body, "off");
+        apply_reasoning_request_fields(&mut off_body, "off", true);
         assert!(off_body.get("reasoning_effort").is_none());
         assert_eq!(off_body["chat_template_kwargs"]["enable_thinking"], false);
 
         let mut high_body = json!({});
-        apply_reasoning_request_fields(&mut high_body, "high");
+        apply_reasoning_request_fields(&mut high_body, "high", true);
         assert_eq!(high_body["reasoning_effort"], "high");
         assert_eq!(high_body["chat_template_kwargs"]["enable_thinking"], true);
+
+        let mut muse_body = json!({});
+        apply_reasoning_request_fields(&mut muse_body, "xhigh", false);
+        assert_eq!(muse_body["reasoning_effort"], "xhigh");
+        assert_eq!(muse_body["chat_template_kwargs"]["reasoning_effort"], "xhigh");
+        assert!(muse_body["chat_template_kwargs"].get("enable_thinking").is_none());
+
+        let mut muse_off = json!({});
+        apply_reasoning_request_fields(&mut muse_off, "off", false);
+        assert_eq!(muse_off["chat_template_kwargs"]["reasoning_effort"], "low");
+        assert!(muse_off["chat_template_kwargs"].get("enable_thinking").is_none());
+    }
+
+    #[test]
+    fn builds_title_request_for_enable_thinking_and_reasoning_effort_models() {
+        let qwen_body = build_title_request_body("hello", "world", true);
+        assert_eq!(qwen_body["max_tokens"], 32);
+        assert_eq!(qwen_body["chat_template_kwargs"]["enable_thinking"], false);
+
+        let muse_body = build_title_request_body("hello", "world", false);
+        assert_eq!(muse_body["max_tokens"], 256);
+        assert_eq!(muse_body["chat_template_kwargs"]["reasoning_effort"], "low");
+        assert!(muse_body["chat_template_kwargs"].get("enable_thinking").is_none());
     }
 
     #[test]
@@ -693,6 +744,7 @@ mod tests {
             Vec::new(),
             ModelSettings::default(),
             None,
+            true,
         );
         let ev = stream.rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(ev, StreamEvent::Error(msg) if msg.contains("non-loopback")));

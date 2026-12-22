@@ -505,6 +505,7 @@ mod tests {
             context_length: 32768,
             nextn_predict_layers: 1,
             supports_reasoning: true,
+            supports_enable_thinking: true,
             reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
             supported_reasoning_efforts: None,
         };
@@ -643,6 +644,7 @@ mod tests {
             context_length: 1048576,
             nextn_predict_layers: 1,
             supports_reasoning: true,
+            supports_enable_thinking: true,
             reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
             supported_reasoning_efforts: None,
         };
@@ -743,6 +745,7 @@ mod tests {
             context_length: 1048576,
             nextn_predict_layers: 1,
             supports_reasoning: true,
+            supports_enable_thinking: true,
             reasoning_mode: crate::gguf::ReasoningMode::Toggleable,
             supported_reasoning_efforts: Some(vec![
                 "xhigh".to_string(),

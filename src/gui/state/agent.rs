@@ -440,6 +440,10 @@ impl AppState {
             max_read_file_bytes: self.cfg.limits.max_read_file_bytes,
             max_tool_steps: self.cfg.limits.max_tool_steps,
             max_ctx_tokens: self.vram.active_ctx,
+            supports_enable_thinking: self
+                .active_model_meta
+                .as_ref()
+                .is_none_or(|m| m.supports_enable_thinking),
         };
         let stream = crate::chat::engine::spawn_agent_turn(agent_config, messages);
 

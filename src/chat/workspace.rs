@@ -1,4 +1,4 @@
-use crate::chat::prompt::{build_context_messages, build_system_prompt, pairs_to_json_messages};
+use crate::chat::prompt::{build_context_json_messages, build_context_messages, build_system_prompt};
 use crate::chat::session::{Session, SessionSummary};
 use crate::config::{Config, ModelSettings};
 use crate::gguf::{self, GgufMeta};
@@ -346,14 +346,13 @@ impl Workspace {
         );
         let settings = self.settings_for_active(cfg);
 
-        let (pairs, used_toks) = build_context_messages(
+        build_context_json_messages(
             &self.session,
             &system_prompt.full_text,
             active_ctx,
             settings.max_tokens,
             settings.reasoning_preserve,
-        );
-        (pairs_to_json_messages(&pairs), used_toks)
+        )
     }
 }
 
