@@ -1,6 +1,6 @@
 [package]
 name = "snarta"
-version = "0.1.0"
+version = "1.0.1"
 edition = "2024"
 description = "Windows desktop companion for local LLM on llama.cpp"
 license = "MIT"
