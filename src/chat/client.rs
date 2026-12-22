@@ -493,7 +493,10 @@ fn build_title_request_body(
         "User: {user_snippet}\nAssistant: {assistant_snippet}\n\nGenerate a very short chat title (2 to 5 words) in the same language as the User message. Reply with ONLY the title, no quotes, no markdown, no trailing punctuation."
     );
     let (max_tokens, chat_template_kwargs) = if supports_enable_thinking {
-        (32, json!({ "enable_thinking": false }))
+        // Explicitly set reasoning_effort="off" so servers launched with
+        // `--reasoning-effort low|medium|high` do not trigger Jinja conflict
+        // errors alongside `enable_thinking=false`.
+        (32, json!({ "enable_thinking": false, "reasoning_effort": "off" }))
     } else {
         (256, json!({ "reasoning_effort": "low" }))
     };
@@ -522,7 +525,8 @@ fn apply_reasoning_request_fields(
 ) {
     if reasoning_effort == "off" {
         if supports_enable_thinking {
-            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body["chat_template_kwargs"] =
+                json!({ "enable_thinking": false, "reasoning_effort": "off" });
         } else {
             body["chat_template_kwargs"] = json!({ "reasoning_effort": "low" });
         }
@@ -702,6 +706,7 @@ mod tests {
         apply_reasoning_request_fields(&mut off_body, "off", true);
         assert!(off_body.get("reasoning_effort").is_none());
         assert_eq!(off_body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(off_body["chat_template_kwargs"]["reasoning_effort"], "off");
 
         let mut high_body = json!({});
         apply_reasoning_request_fields(&mut high_body, "high", true);
@@ -725,6 +730,7 @@ mod tests {
         let qwen_body = build_title_request_body("hello", "world", true);
         assert_eq!(qwen_body["max_tokens"], 32);
         assert_eq!(qwen_body["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(qwen_body["chat_template_kwargs"]["reasoning_effort"], "off");
 
         let muse_body = build_title_request_body("hello", "world", false);
         assert_eq!(muse_body["max_tokens"], 256);

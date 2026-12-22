@@ -1,5 +1,6 @@
 use crate::tools::security::{is_protected_path, resolve_user_path};
 use globset::{GlobBuilder, GlobMatcher};
+use regex::{Regex, RegexBuilder};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -227,11 +228,16 @@ pub fn harness_grep(
         ));
     }
 
-    if let Ok(rg_output) = run_ripgrep(&base_dir, clean_query, clean_glob, limit)
-        && !rg_output.trim().is_empty()
-    {
-        return Ok(cap_grep_output(&rg_output, limit, max_bytes as usize));
+    if let Ok(rg_result) = run_ripgrep(&base_dir, clean_query, clean_glob, limit) {
+        if rg_result.trim().is_empty() {
+            return Ok(format!(
+                "No matches found for query \"{clean_query}\"."
+            ));
+        }
+        return Ok(cap_grep_output(&rg_result, limit, max_bytes as usize));
     }
+
+    let matcher = compile_grep_matcher(clean_query)?;
 
     let glob_matcher = clean_glob
         .map(|g| {
@@ -252,12 +258,12 @@ pub fn harness_grep(
     let mut matches = Vec::new();
     if base_dir.is_file() {
         let root = base_dir.parent().unwrap_or(&base_dir);
-        grep_single_file(root, &base_dir, clean_query, limit, &mut matches);
+        grep_single_file(root, &base_dir, &matcher, limit, &mut matches);
     } else {
         walk_and_grep(
             &base_dir,
             &base_dir,
-            clean_query,
+            &matcher,
             glob_matcher.as_ref(),
             limit,
             &mut matches,
@@ -272,6 +278,17 @@ pub fn harness_grep(
 
     let joined = matches.join("\n");
     Ok(cap_grep_output(&joined, limit, max_bytes as usize))
+}
+
+fn compile_grep_matcher(query: &str) -> io::Result<Regex> {
+    if let Ok(re) = RegexBuilder::new(query).build() {
+        return Ok(re);
+    }
+    // Fall back to literal match when the caller passed unescaped regex
+    // metacharacters (e.g. `foo(bar`).
+    RegexBuilder::new(&regex::escape(query))
+        .build()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("INVALID_QUERY: {e}")))
 }
 
 /// Caps total grep output lines, per-line length (to keep minified files out of context),
@@ -354,17 +371,17 @@ fn run_ripgrep(
     }
 
     let output = cmd.output()?;
-    if !output.status.success() && output.stdout.is_empty() {
-        return Err(io::Error::other("rg returned no output"));
+    // ripgrep exit codes: 0 = matches found, 1 = no matches, >=2 = error.
+    match output.status.code() {
+        Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).to_string()),
+        _ => Err(io::Error::other("rg failed")),
     }
-
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
 fn grep_single_file(
     root: &Path,
     path: &Path,
-    query: &str,
+    matcher: &Regex,
     limit: usize,
     results: &mut Vec<String>,
 ) {
@@ -385,13 +402,12 @@ fn grep_single_file(
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
-    let q_lower = query.to_ascii_lowercase();
     for (idx, line) in content.lines().enumerate() {
         if results.len() >= limit {
             break;
         }
-        if line.to_ascii_lowercase().contains(&q_lower) {
-            results.push(format!("{}:{}:{}", rel, idx + 1, line.trim()));
+        if matcher.is_match(line) {
+            results.push(format!("{}:{}: {}", rel, idx + 1, line.trim()));
         }
     }
 }
@@ -399,7 +415,7 @@ fn grep_single_file(
 fn walk_and_grep(
     root: &Path,
     dir: &Path,
-    query: &str,
+    matcher: &Regex,
     glob_matcher: Option<&GlobMatcher>,
     limit: usize,
     results: &mut Vec<String>,
@@ -439,7 +455,7 @@ fn walk_and_grep(
         }
 
         if file_type.is_dir() {
-            let _ = walk_and_grep(root, &p, query, glob_matcher, limit, results);
+            let _ = walk_and_grep(root, &p, matcher, glob_matcher, limit, results);
         } else if file_type.is_file() {
             let rel = p
                 .strip_prefix(root)
@@ -465,7 +481,7 @@ fn walk_and_grep(
             };
 
             for (idx, line) in content.lines().enumerate() {
-                if line.contains(query) {
+                if matcher.is_match(line) {
                     let line_no = idx + 1;
                     let trimmed = line.trim();
                     results.push(format!("{rel}:{line_no}: {trimmed}"));
@@ -478,4 +494,45 @@ fn walk_and_grep(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_grep_supports_regex_and_literal_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "snarta_grep_regex_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.rs");
+        fs::write(
+            &file,
+            "fn save_config() {}\nfn load_or_create() {}\ncfg.save(&p);\nfoo(bar\n",
+        )
+        .unwrap();
+
+        let alt = compile_grep_matcher(r"save_config|load_or_create").unwrap();
+        let mut out = Vec::new();
+        walk_and_grep(&dir, &dir, &alt, None, 20, &mut out).unwrap();
+        assert_eq!(out.len(), 2);
+
+        let escaped = compile_grep_matcher(r"\.save\(").unwrap();
+        let mut out = Vec::new();
+        grep_single_file(&dir, &file, &escaped, 20, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].contains("cfg.save(&p);"));
+
+        let invalid = compile_grep_matcher("foo(bar").unwrap();
+        let mut out = Vec::new();
+        grep_single_file(&dir, &file, &invalid, 20, &mut out);
+        assert_eq!(out.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

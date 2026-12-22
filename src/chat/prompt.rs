@@ -166,6 +166,7 @@ pub fn build_system_prompt(
           * Locate targets with `glob_files`/`grep_files`, then inspect only the needed lines with `read_file`.\n\
           * Modifying existing files: ALWAYS apply targeted patches with `edit_file` (use the `edits` array to batch multiple patches in one file). Never rewrite an entire existing file with `write_file` unless asked. If `edit_file` reports `NOT_FOUND`, use its `Closest lines` snippet to fix `old_text` directly.\n\
           * Verification: after editing code, run the relevant compiler/linter/test command via `exec` (e.g. `cargo check`, `cargo test`, `pytest`) and fix errors before finishing.\n\
+        - Reasoning discipline: keep internal thinking tight and decisive (plan -> act -> verify). Do not re-read settled facts, repeat full file contents, or debate trivial steps; reserve deep analysis for genuine ambiguity or bugs.\n\
         - On Windows `exec` runs directly inside native PowerShell (`powershell.exe`). Do not wrap commands with `powershell -Command ...`; use `;` instead of `&&`.",
         now_str,
         cwd.display()
