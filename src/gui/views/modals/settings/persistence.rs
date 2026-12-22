@@ -474,22 +474,32 @@ impl SettingsModal {
             &mut bad_fields,
         );
 
+        let tr = crate::i18n::Strs::new(crate::i18n::Lang::from_code(&next_cfg.ui.language));
         if !bad_fields.is_empty() {
-            self.shared.borrow_mut().save_notice = Some(format!(
-                "Некорректные значения в полях: {}",
-                bad_fields.join(", ")
-            ));
+            self.shared.borrow_mut().save_notice = Some(if tr.is_en() {
+                format!("Invalid values in fields: {}", bad_fields.join(", "))
+            } else {
+                format!("Некорректные значения в полях: {}", bad_fields.join(", "))
+            });
             return;
         }
 
         if let Err(e) = next_cfg.validate() {
-            self.shared.borrow_mut().save_notice = Some(format!("Ошибка проверки настроек: {e}"));
+            self.shared.borrow_mut().save_notice = Some(if tr.is_en() {
+                format!("Error validating settings: {e}")
+            } else {
+                format!("Ошибка проверки настроек: {e}")
+            });
             return;
         }
 
         let restarted = state.apply_updated_config(next_cfg);
         if let Err(e) = state.save_config() {
-            self.shared.borrow_mut().save_notice = Some(format!("Ошибка сохранения: {e}"));
+            self.shared.borrow_mut().save_notice = Some(if tr.is_en() {
+                format!("Error saving settings: {e}")
+            } else {
+                format!("Ошибка сохранения: {e}")
+            });
             return;
         }
 
@@ -498,11 +508,14 @@ impl SettingsModal {
             ServerStatus::Running { .. } | ServerStatus::Starting { .. }
         );
         let notice = if restarted {
-            "Настройки сохранены, сервер перезапускается для применения параметров"
+            tr.pick(
+                "Настройки сохранены, сервер перезапускается для применения параметров",
+                "Settings saved, server is restarting to apply changes",
+            )
         } else if is_running {
-            "Настройки сохранены и применены"
+            tr.pick("Настройки сохранены и применены", "Settings saved and applied")
         } else {
-            "Настройки сохранены в snarta.toml"
+            tr.pick("Настройки сохранены в snarta.toml", "Settings saved to snarta.toml")
         };
         self.shared.borrow_mut().save_notice = Some(notice.to_string());
     }

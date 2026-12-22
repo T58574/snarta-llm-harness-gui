@@ -57,7 +57,7 @@ impl Sidebar {
                         }
                     }),
             )
-            .child(Self::render_workspace_card(state_entity, &current_cwd))
+            .child(Self::render_workspace_card(state_entity, &current_cwd, tr))
             .child(
                 div()
                     .text_size(TEXT_META)
@@ -150,7 +150,7 @@ impl Sidebar {
                                                         div()
                                                             .text_size(TEXT_META)
                                                             .text_color(COLOR_TEXT_MUTED)
-                                                            .child(format_msg_count(count)),
+                                                            .child(tr.msg_count(count)),
                                                     ),
                                             ),
                                     )
@@ -161,7 +161,7 @@ impl Sidebar {
                                             Button::new(format!("del-confirm-{}", item.id))
                                                 .danger()
                                                 .with_size(Size::XSmall)
-                                                .label("Удалить")
+                                                .label(tr.delete())
                                                 .on_click({
                                                     let state_entity = state_entity.clone();
                                                     let path = item_path;
@@ -209,7 +209,7 @@ impl Sidebar {
                             .w_full()
                             .with_size(Size::Medium)
                             .icon(icons::settings())
-                            .label("Настройки")
+                            .label(tr.settings())
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
@@ -231,9 +231,12 @@ impl Sidebar {
     fn render_workspace_card(
         state_entity: &Entity<AppState>,
         current_cwd: &std::path::Path,
+        tr: crate::i18n::Strs,
     ) -> AnyElement {
         let (cwd_name, cwd_parent) = format_workspace_labels(current_cwd);
         let pick_state = state_entity.clone();
+        let prompt_str = tr.pick_workspace_prompt();
+        let err_prefix = tr.pick_dir_err();
 
         v_flex()
             .w_full()
@@ -244,7 +247,7 @@ impl Sidebar {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(COLOR_TEXT_MUTED)
                     .px_2()
-                    .child("Рабочая папка"),
+                    .child(tr.working_dir()),
             )
             .child(
                 h_flex()
@@ -265,7 +268,7 @@ impl Sidebar {
                             files: false,
                             directories: true,
                             multiple: false,
-                            prompt: Some("Выберите рабочую папку проекта".into()),
+                            prompt: Some(prompt_str.into()),
                         });
                         let state_entity = pick_state.clone();
                         cx.spawn(async move |cx: &mut AsyncApp| {
@@ -274,8 +277,7 @@ impl Sidebar {
                             {
                                 let _ = state_entity.update(cx, |s, cx| {
                                     if let Err(e) = s.set_working_dir(dir, true) {
-                                        s.status_notice =
-                                            Some(format!("Ошибка выбора папки: {e}"));
+                                        s.status_notice = Some(format!("{err_prefix}: {e}"));
                                     }
                                     cx.notify();
                                 });
@@ -320,21 +322,6 @@ impl Sidebar {
             )
             .into_any_element()
     }
-}
-
-fn format_msg_count(n: usize) -> String {
-    let rem100 = n % 100;
-    let rem10 = n % 10;
-    let word = if (11..=14).contains(&rem100) {
-        "сообщений"
-    } else if rem10 == 1 {
-        "сообщение"
-    } else if (2..=4).contains(&rem10) {
-        "сообщения"
-    } else {
-        "сообщений"
-    };
-    format!("{n} {word}")
 }
 
 fn format_workspace_labels(cwd: &std::path::Path) -> (String, String) {

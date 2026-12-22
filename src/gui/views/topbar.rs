@@ -344,6 +344,7 @@ impl TopBar {
         state_entity: &Entity<AppState>,
         cx_state: &AppState,
     ) -> impl IntoElement {
+        let tr = cx_state.strs();
         let vram_used = cx_state.vram.used_mib;
         let vram_total = cx_state.vram.total_mib;
         let vram_spill = cx_state.vram.spill_mib;
@@ -387,7 +388,7 @@ impl TopBar {
                             .text_size(rems(0.74))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(COLOR_TEXT_MUTED)
-                            .child("Управление сервером"),
+                            .child(tr.srv_control()),
                     )
                     .child(match &server_status {
                         ServerStatus::Running { pid, port, .. } => Button::new("menu-srv-stop")
@@ -402,7 +403,7 @@ impl TopBar {
                                     .justify_center()
                                     .gap_2()
                                     .child(render_server_online_dot("menu-online-dot"))
-                                    .child(format!("Остановить сервер (:{port})")),
+                                    .child(tr.srv_stop_port(*port)),
                             )
                             .on_click({
                                 let state_entity = state_entity.clone();
@@ -420,7 +421,7 @@ impl TopBar {
                             .w_full()
                             .with_size(Size::Small)
                             .icon(icons::play())
-                            .label("Запустить сервер")
+                            .label(tr.srv_start())
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
@@ -444,7 +445,7 @@ impl TopBar {
                             .w_full()
                             .with_size(Size::Small)
                             .loading(true)
-                            .label("Запуск сервера...")
+                            .label(tr.srv_starting_long())
                             .into_any_element(),
                         ServerStatus::Error(err) => {
                             let err_msg = err.clone();
@@ -453,14 +454,15 @@ impl TopBar {
                                 .w_full()
                                 .with_size(Size::Small)
                                 .icon(icons::alert())
-                                .label("Сбросить ошибку сервера")
+                                .label(tr.srv_reset_error())
                                 .tooltip(err_msg.clone())
                                 .on_click({
                                     let state_entity = state_entity.clone();
                                     move |_, _, cx| {
                                         state_entity.update(cx, |s, cx| {
+                                            let prefix = s.strs().srv_error_prefix();
                                             s.status_notice =
-                                                Some(format!("Ошибка сервера: {err_msg}"));
+                                                Some(format!("{prefix}: {err_msg}"));
                                             s.server_status = ServerStatus::Stopped;
                                             s.system_menu_open = false;
                                             cx.notify();
@@ -477,7 +479,7 @@ impl TopBar {
                             .w_full()
                             .with_size(Size::Small)
                             .icon(icons::broom())
-                            .label("Очистить память")
+                            .label(tr.prepare_mem())
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
@@ -504,7 +506,7 @@ impl TopBar {
                                     .child(
                                         div()
                                             .text_color(COLOR_TEXT_MUTED)
-                                            .child("Видеопамять (VRAM)"),
+                                            .child(tr.vram_label()),
                                     )
                                     .child(
                                         div()
@@ -543,7 +545,7 @@ impl TopBar {
                                 h_flex()
                                     .justify_between()
                                     .text_size(rems(0.76))
-                                    .child(div().text_color(COLOR_TEXT_MUTED).child("ОЗУ (RAM)"))
+                                    .child(div().text_color(COLOR_TEXT_MUTED).child(tr.ram_label()))
                                     .child(
                                         div()
                                             .font_weight(FontWeight::SEMIBOLD)

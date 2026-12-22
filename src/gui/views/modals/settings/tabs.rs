@@ -12,9 +12,13 @@ use gpui_component::switch::Switch;
 use gpui_component::{Sizable, Size, h_flex, v_flex};
 
 impl SettingsModal {
-    fn render_working_dir_card(&self, current_cwd: &str) -> AnyElement {
+    fn render_working_dir_card(&self, current_cwd: &str, tr: crate::i18n::Strs) -> AnyElement {
         let pick_input = self.default_working_dir_input.clone();
         let clear_input = self.default_working_dir_input.clone();
+        let pick_prompt = tr.pick(
+            "Выберите рабочую папку по умолчанию",
+            "Select default working folder",
+        );
 
         v_flex()
             .p_3p5()
@@ -28,13 +32,13 @@ impl SettingsModal {
                     .text_size(rems(0.85))
                     .font_weight(FontWeight::BOLD)
                     .text_color(COLOR_TEXT_PRIMARY)
-                    .child("Рабочая папка по умолчанию (проект)"),
+                    .child(tr.working_dir_title()),
             )
             .child(
                 div()
                     .text_size(rems(0.75))
                     .text_color(COLOR_TEXT_MUTED)
-                    .child("Стартовая папка, в которой запускаются инструменты модели (exec, read_file, glob_files и др.). Это не изоляция — модель всё ещё может работать с другими путями."),
+                    .child(tr.working_dir_desc()),
             )
             .child(
                 h_flex()
@@ -52,13 +56,13 @@ impl SettingsModal {
                             .outline()
                             .with_size(Size::Small)
                             .icon(icons::folder_open())
-                            .label("Выбрать…")
+                            .label(tr.choose_ellipsis())
                             .on_click(move |_, window, cx| {
                                 let rx = cx.prompt_for_paths(PathPromptOptions {
                                     files: false,
                                     directories: true,
                                     multiple: false,
-                                    prompt: Some("Выберите рабочую папку по умолчанию".into()),
+                                    prompt: Some(pick_prompt.into()),
                                 });
                                 let input = pick_input.clone();
                                 window
@@ -83,7 +87,7 @@ impl SettingsModal {
                         Button::new("clear-default-working-dir-btn")
                             .ghost()
                             .with_size(Size::Small)
-                            .label("Сбросить")
+                            .label(tr.reset())
                             .on_click(move |_, window, cx| {
                                 clear_input.update(cx, |s, cx| {
                                     s.set_value(String::new(), window, cx);
@@ -95,7 +99,7 @@ impl SettingsModal {
                 div()
                     .text_size(rems(0.72))
                     .text_color(COLOR_TEXT_MUTED)
-                    .child(format!("Сейчас активна: {current_cwd}")),
+                    .child(format!("{}: {current_cwd}", tr.active_now())),
             )
             .into_any_element()
     }
@@ -264,7 +268,7 @@ impl SettingsModal {
                         },
                     )),
             )
-            .child(self.render_working_dir_card(current_cwd))
+            .child(self.render_working_dir_card(current_cwd, tr))
             .child(
                 v_flex()
                     .p_3p5()
@@ -278,13 +282,13 @@ impl SettingsModal {
                             .text_size(rems(0.85))
                             .font_weight(FontWeight::BOLD)
                             .text_color(COLOR_TEXT_PRIMARY)
-                            .child("Персона по умолчанию"),
+                            .child(tr.default_persona_title()),
                     )
                     .child(
                         div()
                             .text_size(rems(0.75))
                             .text_color(COLOR_TEXT_MUTED)
-                            .child("Активная персона, загружаемая при старте новой сессии"),
+                            .child(tr.default_persona_desc()),
                     )
                     .child(
                         h_flex()

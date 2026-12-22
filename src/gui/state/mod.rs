@@ -292,6 +292,7 @@ impl AppState {
                 self.update_installing = false;
                 match updater::launch_installer(&path) {
                     Ok(()) => {
+                        let _ = self.save_config();
                         self.server.stop();
                         std::process::exit(0);
                     }

@@ -219,7 +219,7 @@ impl ChatView {
                                             Button::new(format!("cancel-edit-user-{}", idx))
                                                 .ghost()
                                                 .with_size(Size::Small)
-                                                .label("Отмена")
+                                                .label(state_entity.read(cx).strs().pick("Отмена", "Cancel"))
                                                 .on_click({
                                                     let state_entity = state_entity.clone();
                                                     move |_, _, cx| {
@@ -234,7 +234,7 @@ impl ChatView {
                                             Button::new(format!("save-edit-user-{}", idx))
                                                 .primary()
                                                 .with_size(Size::Small)
-                                                .label("Отправить")
+                                                .label(state_entity.read(cx).strs().send())
                                                 .on_click({
                                                     let state_entity = state_entity.clone();
                                                     let edit_textarea = edit_textarea.clone();
@@ -552,7 +552,7 @@ impl ChatView {
                                         .outline()
                                         .with_size(Size::XSmall)
                                         .icon(icons::copy())
-                                        .label("Ответ")
+                                        .label(state_entity.read(cx).strs().pick("Ответ", "Reply"))
                                         .on_click({
                                             let copy_text = full_copy_text.clone();
                                             let state_entity = state_entity.clone();
@@ -572,7 +572,7 @@ impl ChatView {
                                         .outline()
                                         .with_size(Size::XSmall)
                                         .icon(icons::copy())
-                                        .label("С инструментами")
+                                        .label(state_entity.read(cx).strs().pick("С инструментами", "With tools"))
                                         .on_click({
                                             let copy_text = full_debug_copy_text.clone();
                                             let state_entity = state_entity.clone();
@@ -618,7 +618,7 @@ impl ChatView {
                                                 Button::new(format!("cancel-edit-asst-{}", idx))
                                                     .ghost()
                                                     .with_size(Size::Small)
-                                                    .label("Отмена")
+                                                    .label(state_entity.read(cx).strs().pick("Отмена", "Cancel"))
                                                     .on_click({
                                                         let state_entity = state_entity.clone();
                                                         move |_, _, cx| {
@@ -633,7 +633,7 @@ impl ChatView {
                                                 Button::new(format!("save-edit-asst-{}", idx))
                                                     .primary()
                                                     .with_size(Size::Small)
-                                                    .label("Сохранить")
+                                                    .label(state_entity.read(cx).strs().pick("Сохранить", "Save"))
                                                     .on_click({
                                                         let state_entity = state_entity.clone();
                                                         let edit_textarea = edit_textarea.clone();
@@ -869,9 +869,9 @@ impl ChatView {
                                         .text_size(TEXT_UI)
                                         .text_color(COLOR_TEXT_MUTED)
                                         .child(if has_hidden_reasoning {
-                                            "Думает…"
+                                            state_entity.read(cx).strs().pick("Думает…", "Thinking…")
                                         } else {
-                                            "Печатает…"
+                                            state_entity.read(cx).strs().pick("Печатает…", "Typing…")
                                         }),
                                 )
                                 .child(render_breathing_cursor("streaming-cursor-pre"))

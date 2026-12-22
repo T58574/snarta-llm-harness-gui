@@ -44,7 +44,8 @@ impl InputDock {
                     changed = true;
                 }
                 Err(e) => {
-                    state.status_notice = Some(format!("Ошибка загрузки изображения: {e}"));
+                    let prefix = state.strs().pick("Ошибка загрузки изображения", "Failed to load image");
+                    state.status_notice = Some(format!("{prefix}: {e}"));
                     changed = true;
                 }
             }
@@ -59,6 +60,7 @@ impl InputDock {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
         let is_generating = state.is_generating;
         let attached = state.attached_images.clone();
         let status_notice = state.status_notice.clone();
@@ -334,7 +336,7 @@ impl InputDock {
                                     .danger()
                                     .with_size(Size::Medium)
                                     .icon(icons::square_stop())
-                                    .label("Стоп")
+                                    .label(tr.stop())
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
@@ -349,7 +351,7 @@ impl InputDock {
                                     .primary()
                                     .with_size(Size::Medium)
                                     .icon(icons::send())
-                                    .label("Отправить")
+                                    .label(tr.send())
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         let textarea = self.textarea.clone();

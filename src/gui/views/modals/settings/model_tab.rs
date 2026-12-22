@@ -16,7 +16,13 @@ impl SettingsModal {
         state_entity: &Entity<AppState>,
         cx: &mut App,
     ) -> AnyElement {
-        let (available_models, has_override, default_settings, models_dir) = {
+        let tr = state_entity.read(cx).strs();
+        let (
+            available_models,
+            has_override,
+            default_settings,
+            models_dir,
+        ) = {
             let st = state_entity.read(cx);
             let sel = self.shared.borrow().selected_model.clone();
             let has_ov = sel
@@ -72,15 +78,17 @@ impl SettingsModal {
                 has_override,
                 &default_settings,
                 state_entity,
+                tr,
             ))
-            .children(selected_meta.as_ref().map(Self::render_detected_info))
+            .children(selected_meta.as_ref().map(|m| Self::render_detected_info(m, tr)))
             .child(self.render_reasoning_section(
                 &reasoning_effort,
                 reasoning_preserve,
                 selected_meta.as_ref().map(|m| m.reasoning_mode),
                 state_entity,
+                tr,
             ))
-            .child(self.render_sampling_section())
+            .child(self.render_sampling_section(tr))
             .child(self.render_launch_section(
                 &kv_type,
                 flash_attn,
@@ -104,6 +112,7 @@ impl SettingsModal {
         has_override: bool,
         default_settings: &crate::config::ModelSettings,
         state_entity: &Entity<AppState>,
+        tr: crate::i18n::Strs,
     ) -> AnyElement {
         v_flex()
             .gap_2()
@@ -121,7 +130,7 @@ impl SettingsModal {
                             .text_size(rems(0.9))
                             .font_weight(FontWeight::BOLD)
                             .text_color(COLOR_TEXT_PRIMARY)
-                            .child("Локальные модели"),
+                            .child(tr.pick("Локальные модели", "Local models")),
                     )
                     .child(
                         h_flex()
@@ -134,7 +143,7 @@ impl SettingsModal {
                                     Button::new("reset-model-override-btn")
                                         .outline()
                                         .with_size(Size::Small)
-                                        .label("Сбросить к общим")
+                                        .label(tr.pick("Сбросить к общим", "Reset to defaults"))
                                         .on_click(move |_, window, cx| {
                                             let sel = modal.shared.borrow().selected_model.clone();
                                             if let Some(name) = sel {
@@ -143,11 +152,18 @@ impl SettingsModal {
                                                     next.models.remove(&name);
                                                     let restarted = s.apply_updated_config(next);
                                                     let _ = s.save_config();
+                                                    let st = s.strs();
                                                     modal.shared.borrow_mut().save_notice = Some(
                                                         if restarted {
-                                                            "Индивидуальные настройки сброшены, сервер перезапускается"
+                                                            st.pick(
+                                                                "Индивидуальные настройки сброшены, сервер перезапускается",
+                                                                "Per-model overrides cleared, server restarting",
+                                                            )
                                                         } else {
-                                                            "Индивидуальные настройки сброшены к общим"
+                                                            st.pick(
+                                                                "Индивидуальные настройки сброшены к общим",
+                                                                "Per-model overrides reset to defaults",
+                                                            )
                                                         }
                                                         .to_string(),
                                                     );
@@ -169,7 +185,7 @@ impl SettingsModal {
                                     .outline()
                                     .with_size(Size::Small)
                                     .icon(icons::refresh())
-                                    .label("Обновить")
+                                    .label(tr.pick("Обновить", "Refresh"))
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
@@ -186,7 +202,10 @@ impl SettingsModal {
                 div()
                     .text_size(rems(0.75))
                     .text_color(COLOR_TEXT_MUTED)
-                    .child("Выберите общие настройки по умолчанию или конкретную модель"),
+                    .child(tr.pick(
+                        "Выберите общие настройки по умолчанию или конкретную модель",
+                        "Select shared defaults or a specific model",
+                    )),
             )
             .child(
                 h_flex()
@@ -198,7 +217,7 @@ impl SettingsModal {
                         let state_entity = state_entity.clone();
                         let btn = Button::new("target-model-defaults")
                             .with_size(Size::Small)
-                            .label("По умолчанию для всех")
+                            .label(tr.pick("По умолчанию для всех", "Defaults for all"))
                             .on_click(move |_, window, cx| {
                                 modal.shared.borrow_mut().selected_model = None;
                                 let ms = state_entity.read(cx).cfg.model_defaults.clone();
@@ -228,7 +247,7 @@ impl SettingsModal {
             .into_any_element()
     }
 
-    fn render_detected_info(meta: &crate::gguf::GgufMeta) -> AnyElement {
+    fn render_detected_info(meta: &crate::gguf::GgufMeta, tr: crate::i18n::Strs) -> AnyElement {
         let size_gib = meta.total_size_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let ctx_k = meta.context_length / 1024;
         let has_mtp =
@@ -238,14 +257,26 @@ impl SettingsModal {
 
         let (reasoning_text, reasoning_accent) = match meta.reasoning_mode {
             ReasoningMode::Toggleable => (
-                "Рассуждения: поддерживается переключение и выбор уровня",
+                tr.pick(
+                    "Рассуждения: поддерживается переключение и выбор уровня",
+                    "Reasoning: toggle and effort levels supported",
+                ),
                 true,
             ),
             ReasoningMode::ForcedInTemplate => (
-                "Рассуждения: зашиты в шаблон GGUF без переключателя enable_thinking",
+                tr.pick(
+                    "Рассуждения: зашиты в шаблон GGUF без переключателя enable_thinking",
+                    "Reasoning: built into GGUF template without enable_thinking toggle",
+                ),
                 true,
             ),
-            ReasoningMode::None => ("Рассуждения: маркеры в шаблоне GGUF не обнаружены", false),
+            ReasoningMode::None => (
+                tr.pick(
+                    "Рассуждения: маркеры в шаблоне GGUF не обнаружены",
+                    "Reasoning: no markers found in GGUF template",
+                ),
+                false,
+            ),
         };
 
         v_flex()
@@ -265,10 +296,17 @@ impl SettingsModal {
                             .text_size(rems(0.85))
                             .font_weight(FontWeight::BOLD)
                             .text_color(COLOR_TEXT_PRIMARY)
-                            .child(format!(
-                                "В файле: {} · {} · {:.2} ГБ · контекст {}k",
-                                meta.architecture, meta.quant_label, size_gib, ctx_k
-                            )),
+                            .child(if tr.is_en() {
+                                format!(
+                                    "Detected: {} · {} · {:.2} GiB · context {}k",
+                                    meta.architecture, meta.quant_label, size_gib, ctx_k
+                                )
+                            } else {
+                                format!(
+                                    "В файле: {} · {} · {:.2} ГБ · контекст {}k",
+                                    meta.architecture, meta.quant_label, size_gib, ctx_k
+                                )
+                            }),
                     ),
             )
             .child(
@@ -293,9 +331,9 @@ impl SettingsModal {
                                 COLOR_TEXT_MUTED
                             })
                             .child(if has_mtp {
-                                "MTP: обнаружен"
+                                tr.pick("MTP: обнаружен", "MTP: detected")
                             } else {
-                                "MTP: нет"
+                                tr.pick("MTP: нет", "MTP: none")
                             }),
                     )
                     .child(
@@ -306,15 +344,15 @@ impl SettingsModal {
                                 COLOR_TEXT_MUTED
                             })
                             .child(if has_mmproj {
-                                "Зрение mmproj: обнаружен"
+                                tr.pick("Зрение mmproj: обнаружен", "Vision mmproj: detected")
                             } else {
-                                "Зрение mmproj: нет"
+                                tr.pick("Зрение mmproj: нет", "Vision mmproj: none")
                             }),
                     )
                     .children(auto_ncmoe.map(|nc| {
                         div()
                             .text_color(COLOR_ACCENT_BLUE)
-                            .child(format!("Авто MoE: -ncmoe {nc}"))
+                            .child(format!("Auto MoE: -ncmoe {nc}"))
                     })),
             )
             .into_any_element()
@@ -326,23 +364,29 @@ impl SettingsModal {
         reasoning_preserve: bool,
         detected_mode: Option<ReasoningMode>,
         state_entity: &Entity<AppState>,
+        tr: crate::i18n::Strs,
     ) -> AnyElement {
         let levels = [
-            ("off", "Выкл"),
-            ("low", "Низкий"),
-            ("medium", "Средний"),
-            ("high", "Высокий"),
-            ("xhigh", "Максимум"),
+            ("off", tr.pick("Выкл", "Off")),
+            ("low", tr.pick("Низкий", "Low")),
+            ("medium", tr.pick("Средний", "Medium")),
+            ("high", tr.pick("Высокий", "High")),
+            ("xhigh", tr.pick("Максимум", "XHigh")),
         ];
 
         let hint = match detected_mode {
-            Some(ReasoningMode::ForcedInTemplate) if reasoning_effort == "off" => {
-                "Внимание: в GGUF шаблоне этой модели тег рассуждений прописан без условия enable_thinking. Если модель продолжит думать после отключения, потребуется вернуть стандартный шаблон GGUF"
-            }
-            Some(ReasoningMode::Toggleable) => {
-                "Доступные режимы: отключение и выбор глубины рассуждений через флаги сервера и параметры шаблона"
-            }
-            _ => "Управление глубиной рассуждений для поддерживающих моделей",
+            Some(ReasoningMode::ForcedInTemplate) if reasoning_effort == "off" => tr.pick(
+                "Внимание: в GGUF шаблоне этой модели нет enable_thinking. Режим off будет автоматически сведён к low, если шаблон не поддерживает выключение.",
+                "Note: this GGUF template has no enable_thinking switch. 'Off' falls back to 'low' if the template does not support disabling reasoning.",
+            ),
+            Some(ReasoningMode::Toggleable) => tr.pick(
+                "Доступные режимы: выбор глубины рассуждений через флаги сервера и параметры шаблона",
+                "Select reasoning depth via server flags and chat template kwargs",
+            ),
+            _ => tr.pick(
+                "Управление глубиной рассуждений для поддерживающих моделей",
+                "Controls reasoning depth on supported models",
+            ),
         };
 
         v_flex()
@@ -357,7 +401,7 @@ impl SettingsModal {
                     .text_size(rems(0.9))
                     .font_weight(FontWeight::BOLD)
                     .text_color(COLOR_TEXT_PRIMARY)
-                    .child("Рассуждения"),
+                    .child(tr.pick("Рассуждения", "Reasoning")),
             )
             .child(
                 div()
@@ -386,8 +430,11 @@ impl SettingsModal {
             )
             .child(self.render_model_bool_toggle(
                 "toggle-reasoning-preserve",
-                "Сохранять рассуждения в контексте",
-                "Передавать прошлые размышления модели обратно в историю сообщений",
+                tr.pick("Сохранять рассуждения в контексте", "Preserve reasoning in context"),
+                tr.pick(
+                    "Передавать прошлые размышления модели обратно в историю сообщений",
+                    "Send previous reasoning traces back via reasoning_content",
+                ),
                 reasoning_preserve,
                 state_entity,
                 |s| &mut s.reasoning_preserve,
@@ -395,7 +442,7 @@ impl SettingsModal {
             .into_any_element()
     }
 
-    fn render_sampling_section(&self) -> AnyElement {
+    fn render_sampling_section(&self, tr: crate::i18n::Strs) -> AnyElement {
         v_flex()
             .gap_2p5()
             .p_3()
@@ -408,25 +455,28 @@ impl SettingsModal {
                     .text_size(rems(0.9))
                     .font_weight(FontWeight::BOLD)
                     .text_color(COLOR_TEXT_PRIMARY)
-                    .child("Параметры генерации"),
+                    .child(tr.pick("Параметры генерации", "Sampling parameters")),
             )
             .child(
                 div()
                     .text_size(rems(0.75))
                     .text_color(COLOR_TEXT_MUTED)
-                    .child("Применяются сразу со следующего сообщения без перезапуска сервера"),
+                    .child(tr.pick(
+                        "Применяются сразу со следующего сообщения без перезапуска сервера",
+                        "Applied on the next message without restarting the server",
+                    )),
             )
             .child(
                 h_flex()
                     .gap_3()
                     .child(div().flex_1().child(Self::render_field(
-                        "Температура",
-                        "Случайность генерации, например 1.0",
+                        tr.pick("Температура", "Temperature"),
+                        tr.pick("Случайность генерации, например 1.0", "Generation randomness, e.g. 1.0"),
                         &self.temperature_input,
                     )))
                     .child(div().flex_1().child(Self::render_field(
                         "Top K",
-                        "Ограничение выборки по K лучшим токенам",
+                        tr.pick("Ограничение выборки по K лучшим токенам", "Keep top K tokens during sampling"),
                         &self.top_k_input,
                     ))),
             )
@@ -435,12 +485,12 @@ impl SettingsModal {
                     .gap_3()
                     .child(div().flex_1().child(Self::render_field(
                         "Top P",
-                        "Ядерная выборка, например 0.95",
+                        tr.pick("Ядерная выборка, например 0.95", "Nucleus sampling, e.g. 0.95"),
                         &self.top_p_input,
                     )))
                     .child(div().flex_1().child(Self::render_field(
                         "Min P",
-                        "Нижний порог вероятности, например 0.0",
+                        tr.pick("Нижний порог вероятности, например 0.0", "Minimum probability cutoff, e.g. 0.0"),
                         &self.min_p_input,
                     ))),
             )
@@ -448,13 +498,13 @@ impl SettingsModal {
                 h_flex()
                     .gap_3()
                     .child(div().flex_1().child(Self::render_field(
-                        "Штраф за повторы",
-                        "Для моделей с MTP рекомендуется 1.0",
+                        tr.pick("Штраф за повторы", "Repeat penalty"),
+                        tr.pick("Для моделей с MTP рекомендуется 1.0", "1.0 is recommended for MTP models"),
                         &self.repeat_penalty_input,
                     )))
                     .child(div().flex_1().child(Self::render_field(
-                        "Максимум токенов ответа",
-                        "Ограничение длины одного ответа модели",
+                        tr.pick("Максимум токенов ответа", "Max output tokens"),
+                        tr.pick("Ограничение длины одного ответа модели", "Limit length of a single reply"),
                         &self.max_tokens_input,
                     ))),
             )

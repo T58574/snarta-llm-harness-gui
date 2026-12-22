@@ -288,7 +288,7 @@ impl SettingsModal {
                                     .text_size(rems(1.2))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(COLOR_TEXT_PRIMARY)
-                                    .child("Настройки и диагностика"),
+                                    .child(tr.settings_title()),
                             ),
                     )
                     .child(
@@ -296,7 +296,7 @@ impl SettingsModal {
                             .outline()
                             .with_size(Size::Small)
                             .icon(icons::close())
-                            .label("Вернуться в чат")
+                            .label(tr.back_to_chat())
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
@@ -376,7 +376,10 @@ impl SettingsModal {
             .children((!matches!(current_tab, SettingsTab::Runtime | SettingsTab::Doctor)).then(
                 || {
                     let notice_is_err = save_notice.as_deref().is_some_and(|n| {
-                        n.starts_with("Ошибка") || n.starts_with("Некорректные")
+                        n.starts_with("Ошибка")
+                            || n.starts_with("Некорректные")
+                            || n.starts_with("Error")
+                            || n.starts_with("Invalid")
                     });
                     h_flex()
                         .justify_between()

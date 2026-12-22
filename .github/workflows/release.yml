@@ -16,7 +16,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -121,18 +121,20 @@ jobs:
               -H "x-apikey: $env:VT_API_KEY" `
               -F "file=@$env:INSTALLER_PATH" | ConvertFrom-Json
             $analysisId = $upload.data.id
-            if (-not $analysisId) {
-              throw "VirusTotal upload response missing analysis id."
-            }
-
             $stats = $null
-            for ($i = 0; $i -lt 20; $i++) {
-              Start-Sleep -Seconds 15
-              $report = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers $headers -Method Get
-              if ($report.data.attributes.status -eq "completed") {
-                $stats = $report.data.attributes.stats
-                break
+            if ($analysisId) {
+              for ($i = 0; $i -lt 20; $i++) {
+                Start-Sleep -Seconds 15
+                $report = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/analyses/$analysisId" -Headers $headers -Method Get
+                if ($report.data.attributes.status -eq "completed") {
+                  $stats = $report.data.attributes.stats
+                  break
+                }
               }
+            } else {
+              Write-Host "Upload did not return analysis id; checking existing VirusTotal file report by SHA-256..."
+              $existing = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/files/$hash" -Headers $headers -Method Get
+              $stats = $existing.data.attributes.last_analysis_stats
             }
 
             if ($stats) {

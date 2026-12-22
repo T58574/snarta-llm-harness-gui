@@ -17,18 +17,9 @@ impl Lang {
         }
     }
 
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Ru => "ru",
-            Self::En => "en",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Ru => "Русский",
-            Self::En => "English",
-        }
+    #[cfg(test)]
+    pub fn is_en(self) -> bool {
+        self == Self::En
     }
 }
 
@@ -47,80 +38,122 @@ impl Strs {
         }
     }
 
-    // Topbar & status
+    pub fn is_en(self) -> bool {
+        self.0 == Lang::En
+    }
+
+    // Topbar & system menu
     pub fn no_model(self) -> &'static str { self.pick("Модель не выбрана", "No model selected") }
     pub fn srv_running(self) -> &'static str { self.pick("Сервер", "Server") }
     pub fn srv_starting(self) -> &'static str { self.pick("Запуск…", "Starting…") }
     pub fn srv_error(self) -> &'static str { self.pick("Ошибка", "Error") }
     pub fn srv_stopped(self) -> &'static str { self.pick("Офлайн", "Offline") }
     pub fn update_available_short(self) -> &'static str { self.pick("Обновление", "Update") }
+    pub fn srv_control(self) -> &'static str { self.pick("Управление сервером", "Server control") }
+    pub fn srv_stop_port(self, port: u16) -> String {
+        match self.0 {
+            Lang::Ru => format!("Остановить сервер (:{port})"),
+            Lang::En => format!("Stop server (:{port})"),
+        }
+    }
+    pub fn srv_start(self) -> &'static str { self.pick("Запустить сервер", "Start server") }
+    pub fn srv_starting_long(self) -> &'static str { self.pick("Запуск сервера…", "Starting server…") }
+    pub fn srv_reset_error(self) -> &'static str { self.pick("Сбросить ошибку сервера", "Clear server error") }
+    pub fn srv_error_prefix(self) -> &'static str { self.pick("Ошибка сервера", "Server error") }
+    pub fn prepare_mem(self) -> &'static str { self.pick("Очистить память", "Free memory") }
+    pub fn vram_label(self) -> &'static str { self.pick("Видеопамять (VRAM)", "Video memory (VRAM)") }
+    pub fn ram_label(self) -> &'static str { self.pick("ОЗУ (RAM)", "Memory (RAM)") }
 
     // Sidebar
-    pub fn new_chat(self) -> &'static str { self.pick("Новый чат", "New chat") }
-    pub fn chats(self) -> &'static str { self.pick("Чаты", "Chats") }
-    pub fn no_chats(self) -> &'static str { self.pick("Чатов пока нет", "No chats yet") }
+    pub fn new_chat(self) -> &'static str { self.pick("Новая сессия", "New chat") }
+    pub fn chats(self) -> &'static str { self.pick("Сессии", "Chats") }
+    pub fn no_chats(self) -> &'static str { self.pick("Диалогов пока нет", "No chats yet") }
     pub fn working_dir(self) -> &'static str { self.pick("Рабочая папка", "Working folder") }
-    pub fn delete_confirm(self) -> &'static str { self.pick("Удалить?", "Delete?") }
-    pub fn settings(self) -> &'static str { self.pick("Настройки", "Settings") }
-    pub fn models(self) -> &'static str { self.pick("Модели", "Models") }
-    pub fn personas(self) -> &'static str { self.pick("Персоны", "Personas") }
-    pub fn prepare(self) -> &'static str { self.pick("Подготовка", "Prepare") }
-    pub fn stop_server(self) -> &'static str { self.pick("Остановить", "Stop") }
-    pub fn start_server(self) -> &'static str { self.pick("Запустить", "Start") }
-
-    // Chat / Input
-    pub fn input_placeholder(self) -> &'static str {
-        self.pick("Напишите сообщение… (Enter — отправить, Shift+Enter — новая строка)", "Type a message… (Enter to send, Shift+Enter for newline)")
+    pub fn pick_workspace_prompt(self) -> &'static str {
+        self.pick("Выберите рабочую папку проекта", "Select project working folder")
     }
+    pub fn pick_dir_err(self) -> &'static str { self.pick("Ошибка выбора папки", "Folder selection error") }
+    pub fn delete(self) -> &'static str { self.pick("Удалить", "Delete") }
+    pub fn settings(self) -> &'static str { self.pick("Настройки", "Settings") }
+    pub fn msg_count(self, n: usize) -> String {
+        match self.0 {
+            Lang::Ru => {
+                let rem100 = n % 100;
+                let rem10 = n % 10;
+                let word = if (11..=14).contains(&rem100) {
+                    "сообщений"
+                } else if rem10 == 1 {
+                    "сообщение"
+                } else if (2..=4).contains(&rem10) {
+                    "сообщения"
+                } else {
+                    "сообщений"
+                };
+                format!("{n} {word}")
+            }
+            Lang::En => {
+                if n == 1 {
+                    "1 message".to_string()
+                } else {
+                    format!("{n} messages")
+                }
+            }
+        }
+    }
+
+    // Input & chat
     pub fn send(self) -> &'static str { self.pick("Отправить", "Send") }
     pub fn stop(self) -> &'static str { self.pick("Стоп", "Stop") }
-    pub fn reasoning(self) -> &'static str { self.pick("Рассуждения", "Reasoning") }
-    pub fn copy(self) -> &'static str { self.pick("Копировать", "Copy") }
-    pub fn copied(self) -> &'static str { self.pick("Скопировано", "Copied") }
-    pub fn edit(self) -> &'static str { self.pick("Изменить", "Edit") }
-    pub fn retry(self) -> &'static str { self.pick("Повторить", "Retry") }
-    pub fn attach_image(self) -> &'static str { self.pick("Изображение", "Image") }
 
     // Settings modal & tabs
+    pub fn settings_title(self) -> &'static str { self.pick("Настройки и диагностика", "Settings & Diagnostics") }
+    pub fn back_to_chat(self) -> &'static str { self.pick("Вернуться в чат", "Back to chat") }
     pub fn tab_general(self) -> &'static str { self.pick("Общие", "General") }
     pub fn tab_models(self) -> &'static str { self.pick("Модель", "Model") }
     pub fn tab_server(self) -> &'static str { self.pick("Сервер", "Server") }
-    pub fn tab_runtime(self) -> &'static str { self.pick("Среда", "Runtime") }
+    pub fn tab_runtime(self) -> &'static str { self.pick("Движок", "Runtime") }
     pub fn tab_doctor(self) -> &'static str { self.pick("Диагностика", "Diagnostics") }
-    pub fn tab_search(self) -> &'static str { self.pick("Поиск и API", "Search & API") }
-    pub fn tab_vram(self) -> &'static str { self.pick("Память", "VRAM") }
-    pub fn save(self) -> &'static str { self.pick("Сохранить", "Save") }
-    pub fn save_and_restart(self) -> &'static str { self.pick("Сохранить и перезапустить", "Save & restart") }
-    pub fn close(self) -> &'static str { self.pick("Закрыть", "Close") }
-    pub fn saved_notice(self) -> &'static str { self.pick("Настройки сохранены", "Settings saved") }
-    pub fn choose_ellipsis(self) -> &'static str { self.pick("Выбрать…", "Browse…") }
-    pub fn reset(self) -> &'static str { self.pick("Сбросить", "Reset") }
+    pub fn tab_search(self) -> &'static str { self.pick("Инструменты", "Tools") }
+    pub fn tab_vram(self) -> &'static str { self.pick("VRAM", "VRAM") }
+    pub fn save(self) -> &'static str { self.pick("Сохранить настройки", "Save settings") }
     pub fn language_title(self) -> &'static str { self.pick("Язык интерфейса", "Interface language") }
-    pub fn language_desc(self) -> &'static str { self.pick("Язык меню, кнопок и системных сообщений Snarta", "Language for Snarta menus, buttons, and status messages") }
-    pub fn working_dir_title(self) -> &'static str { self.pick("Рабочая папка по умолчанию (проект)", "Default working folder (project)") }
-    pub fn working_dir_desc(self) -> &'static str {
+    pub fn language_desc(self) -> &'static str {
         self.pick(
-            "Стартовая папка, в которой запускаются инструменты модели (exec, read_file, glob_files и др.). Это не изоляция — модель всё ещё может работать с другими путями.",
-            "Starting folder for model tools (exec, read_file, glob_files, etc.). This is not a sandbox; the model can still access other paths.",
+            "Язык меню, кнопок и системных сообщений Snarta",
+            "Language for Snarta menus, buttons, and status messages",
         )
     }
-    pub fn active_now(self) -> &'static str { self.pick("Сейчас активна", "Currently active") }
-    pub fn default_persona_title(self) -> &'static str { self.pick("Персона по умолчанию", "Default persona") }
-    pub fn default_persona_desc(self) -> &'static str { self.pick("Активная персона, загружаемая при старте новой сессии", "Persona loaded when starting a new session") }
     pub fn autoscroll_title(self) -> &'static str { self.pick("Автопрокрутка чата", "Auto-scroll chat") }
-    pub fn autoscroll_desc(self) -> &'static str { self.pick("Автоматически следовать за новыми токенами стриминга", "Automatically follow incoming streamed tokens") }
+    pub fn autoscroll_desc(self) -> &'static str {
+        self.pick(
+            "Автоматически следовать за новыми токенами стриминга",
+            "Automatically follow incoming streamed tokens",
+        )
+    }
     pub fn stream_reasoning_title(self) -> &'static str { self.pick("Показывать рассуждения", "Show reasoning") }
-    pub fn stream_reasoning_desc(self) -> &'static str { self.pick("Отображать блок размышлений модели во время и после ответа", "Display the model's thinking block during and after responses") }
+    pub fn stream_reasoning_desc(self) -> &'static str {
+        self.pick(
+            "Отображать блок размышлений модели во время и после ответа",
+            "Display the model's thinking block during and after responses",
+        )
+    }
 
     // Updater
     pub fn updates_title(self) -> &'static str { self.pick("Обновления Snarta", "Snarta Updates") }
     pub fn updates_check_auto(self) -> &'static str { self.pick("Проверять обновления при запуске", "Check for updates on startup") }
-    pub fn updates_check_auto_desc(self) -> &'static str { self.pick("Фоновая проверка последних релизов на GitHub", "Background check for new releases on GitHub") }
+    pub fn updates_check_auto_desc(self) -> &'static str {
+        self.pick(
+            "Фоновая проверка последних релизов на GitHub",
+            "Background check for new releases on GitHub",
+        )
+    }
     pub fn updates_check_now(self) -> &'static str { self.pick("Проверить обновления", "Check for updates") }
     pub fn updates_checking(self) -> &'static str { self.pick("Проверка…", "Checking…") }
     pub fn updates_up_to_date(self) -> &'static str { self.pick("Установлена последняя версия", "You are on the latest version") }
     pub fn updates_install(self) -> &'static str { self.pick("Установить обновление", "Install update") }
-    pub fn updates_downloading(self) -> &'static str { self.pick("Загрузка и проверка SHA-256…", "Downloading & verifying SHA-256…") }
+    pub fn updates_downloading(self) -> &'static str {
+        self.pick("Загрузка и проверка SHA-256…", "Downloading & verifying SHA-256…")
+    }
 
     // Doctor / GPU
     pub fn gpu_heading(self) -> &'static str { self.pick("Графический ускоритель", "Graphics Accelerator") }
@@ -140,7 +173,6 @@ impl Strs {
     // Runtime modal
     pub fn rt_installed(self) -> &'static str { self.pick("Установленные сборки", "Installed builds") }
     pub fn rt_clean_old(self) -> &'static str { self.pick("Очистить старые", "Clean old") }
-    pub fn rt_no_old(self) -> &'static str { self.pick("Старых сборок для удаления не найдено", "No old builds to remove") }
     pub fn rt_none_installed(self) -> &'static str { self.pick("Нет установленных сборок llama.cpp.", "No llama.cpp builds installed.") }
     pub fn rt_last_good(self) -> &'static str { self.pick("Последняя рабочая", "Last known good") }
     pub fn rt_active(self) -> &'static str { self.pick("Активная", "Active") }
@@ -157,6 +189,25 @@ impl Strs {
     pub fn rt_installed_badge(self) -> &'static str { self.pick("Установлена", "Installed") }
     pub fn rt_install(self) -> &'static str { self.pick("Установить", "Install") }
     pub fn rt_installing(self) -> &'static str { self.pick("Установка…", "Installing…") }
+
+    // Shared status helpers
+    pub fn working_dir_title(self) -> &'static str { self.pick("Рабочая папка по умолчанию (проект)", "Default working folder (project)") }
+    pub fn working_dir_desc(self) -> &'static str {
+        self.pick(
+            "Стартовая папка, в которой запускаются инструменты модели (exec, read_file, glob_files и др.). Это не изоляция — модель всё ещё может работать с другими путями.",
+            "Starting folder for model tools (exec, read_file, glob_files, etc.). This is not a sandbox; the model can still access other paths.",
+        )
+    }
+    pub fn choose_ellipsis(self) -> &'static str { self.pick("Выбрать…", "Browse…") }
+    pub fn reset(self) -> &'static str { self.pick("Сбросить", "Reset") }
+    pub fn active_now(self) -> &'static str { self.pick("Сейчас активна", "Currently active") }
+    pub fn default_persona_title(self) -> &'static str { self.pick("Персона по умолчанию", "Default persona") }
+    pub fn default_persona_desc(self) -> &'static str {
+        self.pick(
+            "Активная персона, загружаемая при старте новой сессии",
+            "Persona loaded when starting a new session",
+        )
+    }
 }
 
 #[cfg(test)]
@@ -167,9 +218,15 @@ mod tests {
     fn parses_lang_codes_safely() {
         assert_eq!(Lang::from_code("en"), Lang::En);
         assert_eq!(Lang::from_code("EN"), Lang::En);
+        assert!(Lang::from_code("en").is_en());
         assert_eq!(Lang::from_code("ru"), Lang::Ru);
         assert_eq!(Lang::from_code("unknown"), Lang::Ru);
         assert_eq!(Strs::new(Lang::En).settings(), "Settings");
         assert_eq!(Strs::new(Lang::Ru).settings(), "Настройки");
+        assert_eq!(Strs::new(Lang::En).msg_count(1), "1 message");
+        assert_eq!(Strs::new(Lang::En).msg_count(3), "3 messages");
+        assert_eq!(Strs::new(Lang::Ru).msg_count(1), "1 сообщение");
+        assert_eq!(Strs::new(Lang::Ru).msg_count(2), "2 сообщения");
+        assert_eq!(Strs::new(Lang::Ru).msg_count(5), "5 сообщений");
     }
 }

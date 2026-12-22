@@ -20,6 +20,7 @@ impl ModelsModal {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
         let active_model = state.cfg.active_model.clone();
         let models = state.available_models.clone();
         let models_dir_path = state.paths.models_dir();
@@ -56,7 +57,7 @@ impl ModelsModal {
                                     .text_size(rems(1.1))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(COLOR_TEXT_PRIMARY)
-                                    .child("Модели GGUF"),
+                                    .child(tr.pick("Модели GGUF", "GGUF Models")),
                             ),
                     )
                     .child(
@@ -69,7 +70,7 @@ impl ModelsModal {
                                     .outline()
                                     .with_size(Size::Small)
                                     .icon(icons::folder())
-                                    .label("Папка моделей")
+                                    .label(tr.pick("Папка моделей", "Models folder"))
                                     .on_click({
                                         let dir = models_dir_path.clone();
                                         move |_, _, _cx| {
@@ -83,7 +84,7 @@ impl ModelsModal {
                                     .outline()
                                     .with_size(Size::Small)
                                     .icon(icons::refresh())
-                                    .label("Обновить")
+                                    .label(tr.pick("Обновить", "Refresh"))
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
@@ -99,7 +100,7 @@ impl ModelsModal {
                                     .ghost()
                                     .with_size(Size::Small)
                                     .icon(icons::close())
-                                    .tooltip("Закрыть")
+                                    .tooltip(tr.pick("Закрыть", "Close"))
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
@@ -134,13 +135,17 @@ impl ModelsModal {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(rems(0.95))
                                         .text_color(COLOR_TEXT_PRIMARY)
-                                        .child("Файлы .gguf не найдены"),
+                                        .child(tr.pick("Файлы .gguf не найдены", "No .gguf files found")),
                                 )
                                 .child(
                                     div()
                                         .text_size(rems(0.8))
                                         .text_color(COLOR_TEXT_MUTED)
-                                        .child(format!("Поместите модели .gguf в папку {models_dir_str}")),
+                                        .child(if tr.is_en() {
+                                            format!("Place .gguf models into {models_dir_str}")
+                                        } else {
+                                            format!("Поместите модели .gguf в папку {models_dir_str}")
+                                        }),
                                 )
                                 .child(
                                     h_flex()
@@ -151,7 +156,7 @@ impl ModelsModal {
                                                 .outline()
                                                 .with_size(Size::Small)
                                                 .icon(icons::folder())
-                                                .label("Открыть папку")
+                                                .label(tr.pick("Открыть папку", "Open folder"))
                                                 .on_click({
                                                     let dir = models_dir_path.clone();
                                                     move |_, _, _cx| {
@@ -164,7 +169,7 @@ impl ModelsModal {
                                                 .primary()
                                                 .with_size(Size::Small)
                                                 .icon(icons::refresh())
-                                                .label("Обновить список")
+                                                .label(tr.pick("Обновить список", "Refresh list"))
                                                 .on_click({
                                                     let state_entity = state_entity.clone();
                                                     move |_, _, cx| {
@@ -278,7 +283,7 @@ impl ModelsModal {
                                                                 .rounded_sm()
                                                                 .bg(COLOR_BG_CANVAS)
                                                                 .text_color(COLOR_TEXT_MUTED)
-                                                                .child("Рассуждения"),
+                                                                .child(tr.pick("Рассуждения", "Reasoning")),
                                                         ),
                                                         crate::gguf::ReasoningMode::ForcedInTemplate => Some(
                                                             div()
@@ -287,7 +292,7 @@ impl ModelsModal {
                                                                 .rounded_sm()
                                                                 .bg(COLOR_BG_CANVAS)
                                                                 .text_color(COLOR_TEXT_MUTED)
-                                                                .child("Шаблон рассуждений"),
+                                                                .child(tr.pick("Шаблон рассуждений", "Reasoning template")),
                                                         ),
                                                         crate::gguf::ReasoningMode::None => None,
                                                     }),
@@ -307,7 +312,7 @@ impl ModelsModal {
                                                     .text_color(COLOR_ACCENT_ORANGE)
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_size(rems(0.74))
-                                                    .child("Выбрана")
+                                                    .child(tr.pick("Выбрана", "Selected"))
                                             }))
                                             .child(if is_running {
                                                 h_flex()
@@ -322,14 +327,14 @@ impl ModelsModal {
                                                             .text_color(COLOR_ACCENT_GREEN)
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_size(rems(0.74))
-                                                            .child("Работает"),
+                                                            .child(tr.pick("Работает", "Running")),
                                                     )
                                                     .child(
                                                         Button::new(format!("stop-srv-{}", file_name))
                                                             .danger()
                                                             .with_size(Size::Small)
                                                             .icon(icons::square_stop())
-                                                            .label("Стоп")
+                                                            .label(tr.stop())
                                                             .on_click({
                                                                 let state_entity = state_entity.clone();
                                                                 move |_, _, cx| {
@@ -347,14 +352,14 @@ impl ModelsModal {
                                                     .outline()
                                                     .with_size(Size::Small)
                                                     .loading(true)
-                                                    .label("Запуск...")
+                                                    .label(tr.srv_starting())
                                                     .into_any_element()
                                             } else {
                                                 Button::new(format!("start-srv-{}", file_name))
                                                     .primary()
                                                     .with_size(Size::Small)
                                                     .icon(icons::play())
-                                                    .label("Запустить")
+                                                    .label(tr.pick("Запустить", "Start"))
                                                     .on_click({
                                                         let state_entity = state_entity.clone();
                                                         let fname = file_name.clone();

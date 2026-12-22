@@ -140,7 +140,13 @@ impl RuntimeModal {
                                                     let freed_str = install::format_bytes(freed);
                                                     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                                                     guard.clean_status = Some(if count == 0 {
-                                                        "Старых сборок для удаления не найдено".to_string()
+                                                        tr.pick(
+                                                            "Старых сборок для удаления не найдено",
+                                                            "No old builds to remove",
+                                                        )
+                                                        .to_string()
+                                                    } else if tr.is_en() {
+                                                        format!("Removed {count} old build(s) (freed {freed_str})")
                                                     } else {
                                                         format!(
                                                             "Очищено {} (освобождено {freed_str})",
@@ -173,7 +179,7 @@ impl RuntimeModal {
                             ),
                     )
                     .children(clean_status.map(|msg| {
-                        let is_err = msg.starts_with("Ошибка");
+                        let is_err = msg.starts_with("Ошибка") || msg.starts_with("Error");
                         div()
                             .text_size(rems(0.8))
                             .text_color(if is_err {
@@ -337,14 +343,20 @@ impl RuntimeModal {
                                                     return;
                                                 }
                                                 guard.is_fetching = true;
-                                                guard.fetch_status =
-                                                    Some("Запрос релизов с GitHub...".to_string());
+                                                guard.fetch_status = Some(
+                                                    tr.pick(
+                                                        "Запрос релизов с GitHub...",
+                                                        "Fetching releases from GitHub...",
+                                                    )
+                                                    .to_string(),
+                                                );
                                             }
-                                            let (rocm_repo, vulkan_repo) = {
+                                            let (rocm_repo, vulkan_repo, is_en) = {
                                                 let s = state_entity.read(cx);
                                                 (
                                                     s.cfg.runtime.rocm_repo.clone(),
                                                     s.cfg.runtime.vulkan_repo.clone(),
+                                                    s.strs().is_en(),
                                                 )
                                             };
                                             let inner_bg = inner.clone();
@@ -359,16 +371,19 @@ impl RuntimeModal {
                                                 guard.is_fetching = false;
                                                 match res {
                                                     Ok(candidates) => {
-                                                        guard.fetch_status = Some(format!(
-                                                            "Найдено {} релизов",
-                                                            candidates.len()
-                                                        ));
+                                                        guard.fetch_status = Some(if is_en {
+                                                            format!("Found {} release(s)", candidates.len())
+                                                        } else {
+                                                            format!("Найдено {} релизов", candidates.len())
+                                                        });
                                                         guard.candidates = candidates;
                                                     }
                                                     Err(e) => {
-                                                        guard.fetch_status = Some(format!(
-                                                            "Ошибка поиска обновлений: {e}"
-                                                        ));
+                                                        guard.fetch_status = Some(if is_en {
+                                                            format!("Error fetching updates: {e}")
+                                                        } else {
+                                                            format!("Ошибка поиска обновлений: {e}")
+                                                        });
                                                     }
                                                 }
                                                 guard.dirty = true;
@@ -379,7 +394,7 @@ impl RuntimeModal {
                             ),
                     )
                     .children(fetch_status.map(|msg| {
-                        let is_err = msg.starts_with("Ошибка");
+                        let is_err = msg.starts_with("Ошибка") || msg.starts_with("Error");
                         div()
                             .text_size(rems(0.8))
                             .text_color(if is_err {
@@ -390,9 +405,12 @@ impl RuntimeModal {
                             .child(msg)
                     }))
                     .children(install_status.map(|msg| {
-                        let color = if msg.starts_with("Ошибка") {
+                        let color = if msg.starts_with("Ошибка") || msg.starts_with("Error") {
                             COLOR_DANGER
-                        } else if msg.starts_with("Сборка ") || msg.starts_with("Установка завершена")
+                        } else if msg.starts_with("Сборка ")
+                            || msg.starts_with("Установка завершена")
+                            || msg.starts_with("Installed ")
+                            || msg.starts_with("Installation complete")
                         {
                             COLOR_ACCENT_GREEN
                         } else {
@@ -483,13 +501,16 @@ impl RuntimeModal {
                                                                     return;
                                                                 }
                                                                 guard.is_installing = true;
-                                                                guard.install_status = Some(format!(
-                                                                    "Подготовка установки {}...",
-                                                                    cand.build_id
-                                                                ));
+                                                                guard.install_status = Some(if tr.is_en() {
+                                                                    format!("Preparing install {}...", cand.build_id)
+                                                                } else {
+                                                                    format!("Подготовка установки {}...", cand.build_id)
+                                                                });
                                                             }
-                                                            let runtime_dir =
-                                                                state_entity.read(cx).paths.runtime_dir();
+                                                            let (runtime_dir, is_en) = {
+                                                                let s = state_entity.read(cx);
+                                                                (s.paths.runtime_dir(), s.strs().is_en())
+                                                            };
                                                             let inner_bg = inner.clone();
                                                             let cand_clone = cand.clone();
                                                             std::thread::spawn(move || {
@@ -508,25 +529,37 @@ impl RuntimeModal {
                                                                                     let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
                                                                                     g.install_status = Some(if total > 0 {
                                                                                         let tot_mb = total as f64 / (1024.0 * 1024.0);
-                                                                                        format!("Загрузка {pct}% ({dl_mb:.1}/{tot_mb:.1} MB)...")
+                                                                                        if is_en {
+                                                                                            format!("Downloading {pct}% ({dl_mb:.1}/{tot_mb:.1} MB)...")
+                                                                                        } else {
+                                                                                            format!("Загрузка {pct}% ({dl_mb:.1}/{tot_mb:.1} MB)...")
+                                                                                        }
+                                                                                    } else if is_en {
+                                                                                        format!("Downloading ({dl_mb:.1} MB)...")
                                                                                     } else {
                                                                                         format!("Загрузка ({dl_mb:.1} MB)...")
                                                                                     });
                                                                                 }
                                                                                 InstallProgress::Extracting => {
-                                                                                    g.install_status = Some(
-                                                                                        "Распаковка архива...".to_string(),
-                                                                                    );
+                                                                                    g.install_status = Some(if is_en {
+                                                                                        "Extracting archive..."
+                                                                                    } else {
+                                                                                        "Распаковка архива..."
+                                                                                    }.to_string());
                                                                                 }
                                                                                 InstallProgress::Verifying => {
-                                                                                    g.install_status = Some(
-                                                                                        "Проверка DLL и бинарников...".to_string(),
-                                                                                    );
+                                                                                    g.install_status = Some(if is_en {
+                                                                                        "Verifying DLLs and binary..."
+                                                                                    } else {
+                                                                                        "Проверка DLL и бинарников..."
+                                                                                    }.to_string());
                                                                                 }
                                                                                 InstallProgress::Done => {
-                                                                                    g.install_status = Some(
-                                                                                        "Установка завершена!".to_string(),
-                                                                                    );
+                                                                                    g.install_status = Some(if is_en {
+                                                                                        "Installation complete!"
+                                                                                    } else {
+                                                                                        "Установка завершена!"
+                                                                                    }.to_string());
                                                                                 }
                                                                             }
                                                                             g.dirty = true;
@@ -538,19 +571,29 @@ impl RuntimeModal {
                                                                 guard.is_installing = false;
                                                                 match res {
                                                                     Ok((installed_build, version_line)) => {
-                                                                        guard.install_status = Some(format!(
-                                                                            "Сборка {} установлена ({})",
-                                                                            installed_build.build_id,
-                                                                            version_line
-                                                                        ));
+                                                                        guard.install_status = Some(if is_en {
+                                                                            format!(
+                                                                                "Installed {} ({})",
+                                                                                installed_build.build_id,
+                                                                                version_line
+                                                                            )
+                                                                        } else {
+                                                                            format!(
+                                                                                "Сборка {} установлена ({})",
+                                                                                installed_build.build_id,
+                                                                                version_line
+                                                                            )
+                                                                        });
                                                                         guard.installed =
                                                                             list_installed(&runtime_dir)
                                                                                 .unwrap_or_default();
                                                                     }
                                                                     Err(e) => {
-                                                                        guard.install_status = Some(format!(
-                                                                            "Ошибка установки: {e}"
-                                                                        ));
+                                                                        guard.install_status = Some(if is_en {
+                                                                            format!("Install error: {e}")
+                                                                        } else {
+                                                                            format!("Ошибка установки: {e}")
+                                                                        });
                                                                     }
                                                                 }
                                                                 guard.dirty = true;

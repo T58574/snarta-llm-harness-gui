@@ -32,10 +32,12 @@ impl GpuInfo {
         self.dedicated_vram_bytes / BYTES_PER_MIB
     }
 
+    #[cfg(test)]
     pub fn is_amd(&self) -> bool {
         self.vendor_id == VENDOR_AMD
     }
 
+    #[cfg(test)]
     pub fn is_nvidia(&self) -> bool {
         self.vendor_id == VENDOR_NVIDIA
     }

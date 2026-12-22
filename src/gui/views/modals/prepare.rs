@@ -28,6 +28,7 @@ impl PrepareModal {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
         let candidates = &state.prepare_candidates;
         let vram_used = state.vram.used_mib;
         let vram_total = state.vram.total_mib;
@@ -78,7 +79,7 @@ impl PrepareModal {
                                     .text_size(rems(1.1))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(COLOR_TEXT_PRIMARY)
-                                    .child("Освобождение памяти"),
+                                    .child(tr.pick("Освобождение памяти", "Free Memory")),
                             ),
                     )
                     .child(
@@ -90,7 +91,10 @@ impl PrepareModal {
                                     .ghost()
                                     .with_size(Size::Small)
                                     .icon(icons::refresh())
-                                    .tooltip("Обновить список процессов и телеметрию")
+                                    .tooltip(tr.pick(
+                                        "Обновить список процессов и телеметрию",
+                                        "Refresh process list and telemetry",
+                                    ))
                                     .on_click({
                                         let state_entity = state_entity.clone();
                                         move |_, _, cx| {
@@ -136,11 +140,13 @@ impl PrepareModal {
                             .text_size(rems(0.78))
                             .text_color(COLOR_TEXT_PRIMARY)
                             .child(if vram_total > 0 {
-                                format!(
-                                    "VRAM: {vram_used} / {vram_total} MB (свободно {vram_free} MB)"
-                                )
+                                if tr.is_en() {
+                                    format!("VRAM: {vram_used} / {vram_total} MB ({vram_free} MB free)")
+                                } else {
+                                    format!("VRAM: {vram_used} / {vram_total} MB (свободно {vram_free} MB)")
+                                }
                             } else {
-                                "VRAM: н/д".to_string()
+                                tr.pick("VRAM: н/д", "VRAM: N/A").to_string()
                             }),
                     )
                     .child(
@@ -148,14 +154,23 @@ impl PrepareModal {
                             .text_size(rems(0.78))
                             .text_color(COLOR_TEXT_MUTED)
                             .child(if ram_total > 0 {
-                                format!(
-                                    "RAM: {:.1} / {:.1} GB (свободно {:.1} GB)",
-                                    ram_used as f64 / 1024.0,
-                                    ram_total as f64 / 1024.0,
-                                    ram_free as f64 / 1024.0
-                                )
+                                if tr.is_en() {
+                                    format!(
+                                        "RAM: {:.1} / {:.1} GB ({:.1} GB free)",
+                                        ram_used as f64 / 1024.0,
+                                        ram_total as f64 / 1024.0,
+                                        ram_free as f64 / 1024.0
+                                    )
+                                } else {
+                                    format!(
+                                        "RAM: {:.1} / {:.1} GB (свободно {:.1} GB)",
+                                        ram_used as f64 / 1024.0,
+                                        ram_total as f64 / 1024.0,
+                                        ram_free as f64 / 1024.0
+                                    )
+                                }
                             } else {
-                                "RAM: н/д".to_string()
+                                tr.pick("RAM: н/д", "RAM: N/A").to_string()
                             }),
                     ),
             )
@@ -170,7 +185,10 @@ impl PrepareModal {
                             div()
                                 .text_size(rems(0.78))
                                 .text_color(COLOR_TEXT_MUTED)
-                                .child("Рабочие IDE и системные хосты сняты по умолчанию."),
+                                .child(tr.pick(
+                                    "Рабочие IDE и системные хосты сняты по умолчанию.",
+                                    "IDEs and system hosts are unchecked by default.",
+                                )),
                         )
                         .child(
                             h_flex()
@@ -179,7 +197,7 @@ impl PrepareModal {
                                     Button::new("prep-sel-rec")
                                         .ghost()
                                         .with_size(Size::XSmall)
-                                        .label("Реком.")
+                                        .label(tr.pick("Реком.", "Rec."))
                                         .on_click({
                                             let state_entity = state_entity.clone();
                                             move |_, _, cx| {
@@ -196,7 +214,7 @@ impl PrepareModal {
                                     Button::new("prep-sel-vram")
                                         .ghost()
                                         .with_size(Size::XSmall)
-                                        .label("Только VRAM")
+                                        .label(tr.pick("Только VRAM", "VRAM only"))
                                         .on_click({
                                             let state_entity = state_entity.clone();
                                             move |_, _, cx| {
@@ -213,7 +231,7 @@ impl PrepareModal {
                                     Button::new("prep-sel-all")
                                         .ghost()
                                         .with_size(Size::XSmall)
-                                        .label("Все")
+                                        .label(tr.pick("Все", "All"))
                                         .on_click({
                                             let state_entity = state_entity.clone();
                                             move |_, _, cx| {
@@ -471,13 +489,15 @@ impl PrepareModal {
                             .text_size(rems(0.82))
                             .text_color(COLOR_TEXT_MUTED)
                             .child(if selected_groups > 0 {
-                                format!(
-                                    "Выбрано {selected_groups} · ~{total_ram_mib} MB RAM · ~{total_vram_mib} MB VRAM"
-                                )
+                                if tr.is_en() {
+                                    format!("Selected {selected_groups} · ~{total_ram_mib} MB RAM · ~{total_vram_mib} MB VRAM")
+                                } else {
+                                    format!("Выбрано {selected_groups} · ~{total_ram_mib} MB RAM · ~{total_vram_mib} MB VRAM")
+                                }
                             } else if has_candidates {
-                                "Ничего не выбрано".to_string()
+                                tr.pick("Ничего не выбрано", "Nothing selected").to_string()
                             } else {
-                                "Активных целей нет".to_string()
+                                tr.pick("Активных целей нет", "No active targets").to_string()
                             }),
                     )
                     .child(if has_candidates {
@@ -486,7 +506,7 @@ impl PrepareModal {
                             .disabled(selected_groups == 0)
                             .with_size(Size::Medium)
                             .icon(icons::trash())
-                            .label("Закрыть выбранные")
+                            .label(tr.pick("Закрыть выбранные", "Close selected"))
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
@@ -502,7 +522,7 @@ impl PrepareModal {
                             .outline()
                             .with_size(Size::Medium)
                             .icon(icons::check())
-                            .label("Готово")
+                            .label(tr.pick("Готово", "Done"))
                             .on_click({
                                 let state_entity = state_entity.clone();
                                 move |_, _, cx| {
