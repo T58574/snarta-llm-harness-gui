@@ -3,6 +3,7 @@
 
 extern crate gpui_kit as gpui;
 
+mod bridge;
 mod chat;
 mod config;
 mod gguf;
@@ -41,6 +42,17 @@ fn run_app() -> io::Result<()> {
 
     let (cfg, _cfg_state) = Config::load_or_create(&paths.config_file())?;
     let logger = Logger::new(paths.snarta_log_file(), cfg.limits.log_max_bytes);
+
+    if cfg.telegram.enabled && !cfg.telegram.bot_token.trim().is_empty() {
+        // The bridge thread lives as long as the process; run_gui has no
+        // stop signal to forward, so the flag is never set from outside.
+        bridge::runner::start_bridge(
+            paths.clone(),
+            cfg.clone(),
+            logger.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+    }
 
     gui::run_gui(paths, cfg, logger)
 }

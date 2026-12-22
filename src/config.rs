@@ -42,6 +42,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub search: SearchConfig,
     pub firecrawl: FirecrawlConfig,
+    pub telegram: TelegramConfig,
     pub model_defaults: ModelSettings,
     pub models: BTreeMap<String, ModelSettings>,
 }
@@ -60,6 +61,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             search: SearchConfig::default(),
             firecrawl: FirecrawlConfig::default(),
+            telegram: TelegramConfig::default(),
             model_defaults: ModelSettings::default(),
             models: BTreeMap::new(),
         }
@@ -259,6 +261,28 @@ impl Default for FirecrawlConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct TelegramConfig {
+    pub enabled: bool,
+    pub bot_token: String,
+    pub allowed_chat_ids: Vec<i64>,
+    pub poll_timeout_secs: u64,
+    pub edit_interval_ms: u64,
+}
+
+impl Default for TelegramConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bot_token: String::new(),
+            allowed_chat_ids: Vec::new(),
+            poll_timeout_secs: 25,
+            edit_interval_ms: 900,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct ModelSettings {
     pub temperature: f32,
     pub top_k: u32,
@@ -376,6 +400,19 @@ impl Config {
         for s in self.models.values() {
             validate_model_settings(s)?;
         }
+        if self.telegram.enabled && self.telegram.bot_token.trim().is_empty() {
+            return Err(invalid_input(
+                "telegram.bot_token is required when telegram.enabled is true",
+            ));
+        }
+        if self.telegram.poll_timeout_secs == 0 || self.telegram.poll_timeout_secs > 50 {
+            return Err(invalid_input(
+                "telegram.poll_timeout_secs must be in 1..=50",
+            ));
+        }
+        if self.telegram.edit_interval_ms < 200 {
+            return Err(invalid_input("telegram.edit_interval_ms must be >= 200"));
+        }
         Ok(())
     }
 }
@@ -478,6 +515,23 @@ mod tests {
         assert_eq!(loaded.vram.shared_spill_threshold_mib, 256);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn telegram_defaults_are_disabled_and_validate() {
+        let cfg = Config::default();
+        assert!(!cfg.telegram.enabled);
+        assert_eq!(cfg.telegram.poll_timeout_secs, 25);
+        assert_eq!(cfg.telegram.edit_interval_ms, 900);
+        assert!(cfg.validate().is_ok());
+
+        let mut enabled_no_token = Config::default();
+        enabled_no_token.telegram.enabled = true;
+        assert!(enabled_no_token.validate().is_err());
+
+        let mut bad_poll = Config::default();
+        bad_poll.telegram.poll_timeout_secs = 60;
+        assert!(bad_poll.validate().is_err());
     }
 
     #[test]
