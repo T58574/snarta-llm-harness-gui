@@ -20,8 +20,9 @@ impl DoctorModal {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
         let gpus = CACHED_DOCTOR_GPUS.get_or_init(|| gpu::detect_gpus().unwrap_or_default());
-        let amd_gpu = gpus.iter().find(|g| g.vendor_id == gpu::VENDOR_AMD);
+        let primary_gpu = gpus.first();
         let models_dir = state.paths.models_dir();
         let life_dir = state.paths.life_dir();
         let config_file = state.paths.config_file();
@@ -47,26 +48,32 @@ impl DoctorModal {
                                 div()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(COLOR_TEXT_PRIMARY)
-                                    .child("Графический ускоритель"),
+                                    .child(tr.gpu_heading()),
                             ),
                     )
                     .child(Self::info_row(
-                        "Видеокарта",
-                        amd_gpu
+                        tr.gpu_card(),
+                        primary_gpu
                             .map(|g| g.name.clone())
-                            .unwrap_or_else(|| "Совместимый AMD GPU не обнаружен".to_string()),
+                            .unwrap_or_else(|| tr.gpu_not_found().to_string()),
                     ))
                     .child(Self::info_row(
-                        "Выделенная VRAM",
-                        amd_gpu
-                            .map(|g| format!("{} МБ", g.dedicated_vram_mib()))
-                            .unwrap_or_else(|| "Нет данных".to_string()),
+                        tr.gpu_backend(),
+                        primary_gpu
+                            .map(|g| g.vendor_label().to_string())
+                            .unwrap_or_else(|| tr.no_data().to_string()),
                     ))
                     .child(Self::info_row(
-                        "Архитектура GFX",
-                        amd_gpu
+                        tr.gpu_vram(),
+                        primary_gpu
+                            .map(|g| format!("{} MiB", g.dedicated_vram_mib()))
+                            .unwrap_or_else(|| tr.no_data().to_string()),
+                    ))
+                    .child(Self::info_row(
+                        tr.gpu_gfx(),
+                        primary_gpu
                             .and_then(|g| g.gfx_target.clone())
-                            .unwrap_or_else(|| "Не определена".to_string()),
+                            .unwrap_or_else(|| tr.gfx_na().to_string()),
                     )),
             )
             .child(
@@ -86,13 +93,13 @@ impl DoctorModal {
                                 div()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(COLOR_TEXT_PRIMARY)
-                                    .child("Рабочие папки и файлы"),
+                                    .child(tr.paths_heading()),
                             ),
                     )
-                    .child(Self::path_row("doc-open-models", "Модели", models_dir, false))
-                    .child(Self::path_row("doc-open-life", "Память и сессии", life_dir, false))
-                    .child(Self::path_row("doc-open-cfg", "Конфигурация", config_file, true))
-                    .child(Self::path_row("doc-open-logs", "Журналы и логи", logs_dir, false)),
+                    .child(Self::path_row("doc-open-models", tr.path_models(), models_dir, false))
+                    .child(Self::path_row("doc-open-life", tr.path_life(), life_dir, false))
+                    .child(Self::path_row("doc-open-cfg", tr.path_cfg(), config_file, true))
+                    .child(Self::path_row("doc-open-logs", tr.path_logs(), logs_dir, false)),
             )
     }
 

@@ -4,6 +4,8 @@ use super::*;
 fn settings_tabs_and_state_defaults() {
     let state = SettingsState {
         current_tab: SettingsTab::General,
+        language: "ru".to_string(),
+        auto_check_updates: true,
         default_persona: "default".to_string(),
         auto_scroll: true,
         stream_reasoning: true,

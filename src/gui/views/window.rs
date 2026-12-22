@@ -171,6 +171,13 @@ impl MainWindow {
             }
         });
 
+        // Background auto-update check on startup
+        if state.read(cx).cfg.ui.auto_check_updates {
+            state.update(cx, |s, _| {
+                s.start_update_check();
+            });
+        }
+
         // Spawn background poller for stream events, token count and VRAM metrics
         let state_clone = state.clone();
         cx.spawn(async move |this, cx| {
@@ -346,6 +353,10 @@ impl MainWindow {
                         }
 
                         if state.poll_agent_events(is_near_bottom) {
+                            updated = true;
+                        }
+
+                        if state.poll_update_events() {
                             updated = true;
                         }
 

@@ -16,9 +16,7 @@ pub fn measure_vram_snapshot(
 ) -> TelemetrySnapshot {
     let gpus = gpu::detect_gpus().unwrap_or_default();
     let total = gpus
-        .iter()
-        .find(|g| g.vendor_id == gpu::VENDOR_AMD)
-        .or_else(|| gpus.first())
+        .first()
         .map(|g| g.dedicated_vram_mib())
         .or_else(|| gpu::cached_primary_gpu().map(|g| g.dedicated_vram_mib()))
         .unwrap_or(16_384);
@@ -59,13 +57,21 @@ use crate::chat::session::{ToolTrace, TurnStep};
 use crate::chat::workspace::Workspace;
 use crate::config::{Config, ModelSettings};
 use crate::gpu;
+use crate::i18n::{Lang, Strs};
 use crate::log::Logger;
 use crate::paths::AppPaths;
 use crate::server;
+use crate::updater::{self, AppUpdateInfo};
 use gpui::*;
 use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
+pub enum UpdateEvent {
+    CheckDone(Result<Option<AppUpdateInfo>, String>),
+    InstallDone(Result<PathBuf, String>),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
@@ -122,6 +128,11 @@ pub struct AppState {
     pub last_gen_tokens: Option<u32>,
     pub last_config_mtime: Option<std::time::SystemTime>,
     pub pending_delete_session: Option<PathBuf>,
+    pub available_update: Option<AppUpdateInfo>,
+    pub update_checking: bool,
+    pub update_installing: bool,
+    pub update_status: Option<String>,
+    pub update_event_rx: Option<mpsc::Receiver<UpdateEvent>>,
 }
 
 impl Deref for AppState {
@@ -204,10 +215,107 @@ impl AppState {
             last_gen_tokens: None,
             last_config_mtime,
             pending_delete_session: None,
+            available_update: None,
+            update_checking: false,
+            update_installing: false,
+            update_status: None,
+            update_event_rx: None,
         };
         state.refresh_vram();
         state.recalculate_used_ctx();
         state
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.cfg.ui.language)
+    }
+
+    pub fn strs(&self) -> Strs {
+        Strs::new(self.lang())
+    }
+
+    pub fn start_update_check(&mut self) {
+        if self.update_checking || self.update_installing {
+            return;
+        }
+        self.update_checking = true;
+        self.update_status = Some(self.strs().updates_checking().to_string());
+        let (tx, rx) = mpsc::channel();
+        self.update_event_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = updater::check_latest_update().map_err(|e| e.to_string());
+            let _ = tx.send(UpdateEvent::CheckDone(res));
+        });
+    }
+
+    pub fn start_update_install(&mut self) {
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        if self.update_installing {
+            return;
+        }
+        self.update_installing = true;
+        self.update_status = Some(self.strs().updates_downloading().to_string());
+        let (tx, rx) = mpsc::channel();
+        self.update_event_rx = Some(rx);
+        std::thread::spawn(move || {
+            let res = updater::download_and_verify_installer(&info).map_err(|e| e.to_string());
+            let _ = tx.send(UpdateEvent::InstallDone(res));
+        });
+    }
+
+    pub fn poll_update_events(&mut self) -> bool {
+        let Some(rx) = self.update_event_rx.take() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(UpdateEvent::CheckDone(Ok(Some(info)))) => {
+                let ver = info.version.clone();
+                self.available_update = Some(info);
+                self.update_checking = false;
+                self.update_status = Some(format!("v{ver}"));
+                true
+            }
+            Ok(UpdateEvent::CheckDone(Ok(None))) => {
+                self.available_update = None;
+                self.update_checking = false;
+                self.update_status = Some(self.strs().updates_up_to_date().to_string());
+                true
+            }
+            Ok(UpdateEvent::CheckDone(Err(e))) => {
+                self.update_checking = false;
+                self.update_status = Some(format!("{}: {e}", self.strs().srv_error()));
+                true
+            }
+            Ok(UpdateEvent::InstallDone(Ok(path))) => {
+                self.update_installing = false;
+                match updater::launch_installer(&path) {
+                    Ok(()) => {
+                        self.server.stop();
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        self.update_status = Some(format!("{}: {e}", self.strs().srv_error()));
+                    }
+                }
+                true
+            }
+            Ok(UpdateEvent::InstallDone(Err(e))) => {
+                self.update_installing = false;
+                self.update_status = Some(format!("{}: {e}", self.strs().srv_error()));
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.update_event_rx = Some(rx);
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_checking = false;
+                self.update_installing = false;
+                true
+            }
+        }
     }
 
     pub(crate) fn active_server_ctx(&self) -> Option<u32> {

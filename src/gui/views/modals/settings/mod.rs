@@ -34,6 +34,8 @@ pub enum SettingsTab {
 
 pub struct SettingsState {
     pub current_tab: SettingsTab,
+    pub language: String,
+    pub auto_check_updates: bool,
     pub default_persona: String,
     pub auto_scroll: bool,
     pub stream_reasoning: bool,
@@ -125,6 +127,8 @@ impl SettingsModal {
 
         let shared = Rc::new(RefCell::new(SettingsState {
             current_tab: SettingsTab::General,
+            language: cfg.ui.language.clone(),
+            auto_check_updates: cfg.ui.auto_check_updates,
             default_persona: cfg.default_persona.clone(),
             auto_scroll: cfg.ui.auto_scroll,
             stream_reasoning: cfg.ui.stream_reasoning,
@@ -224,10 +228,21 @@ impl SettingsModal {
         let personas = state.available_personas.clone();
         let current_cwd = state.paths.cwd.display().to_string();
 
-        let (current_tab, default_persona, auto_scroll, stream_reasoning, save_notice, search_provider) = {
+        let (
+            current_tab,
+            language,
+            auto_check_updates,
+            default_persona,
+            auto_scroll,
+            stream_reasoning,
+            save_notice,
+            search_provider,
+        ) = {
             let s = self.shared.borrow();
             (
                 s.current_tab,
+                s.language.clone(),
+                s.auto_check_updates,
                 s.default_persona.clone(),
                 s.auto_scroll,
                 s.stream_reasoning,
@@ -235,6 +250,7 @@ impl SettingsModal {
                 s.search_provider.clone(),
             )
         };
+        let tr = crate::i18n::Strs::new(crate::i18n::Lang::from_code(&language));
 
         let tab_index = match current_tab {
             SettingsTab::General => 0,
@@ -298,13 +314,13 @@ impl SettingsModal {
                     .with_size(Size::Small)
                     .selected_index(tab_index)
                     .children([
-                        Tab::new().label("Общие"),
-                        Tab::new().label("Модель"),
-                        Tab::new().label("Сервер"),
-                        Tab::new().label("Движок"),
-                        Tab::new().label("Диагностика"),
-                        Tab::new().label("Инструменты"),
-                        Tab::new().label("VRAM"),
+                        Tab::new().label(tr.tab_general()),
+                        Tab::new().label(tr.tab_models()),
+                        Tab::new().label(tr.tab_server()),
+                        Tab::new().label(tr.tab_runtime()),
+                        Tab::new().label(tr.tab_doctor()),
+                        Tab::new().label(tr.tab_search()),
+                        Tab::new().label(tr.tab_vram()),
                     ])
                     .on_click(move |ix, _, cx| {
                         let next_tab = match *ix {
@@ -334,11 +350,14 @@ impl SettingsModal {
                     .child(match current_tab {
                         SettingsTab::General => self.render_general_tab(
                             &personas,
+                            &language,
+                            auto_check_updates,
                             &default_persona,
                             &current_cwd,
                             auto_scroll,
                             stream_reasoning,
                             state_entity,
+                            cx,
                         ),
                         SettingsTab::Models => self.render_models_tab(state_entity, cx),
                         SettingsTab::Server => self.render_server_tab(),
@@ -381,7 +400,7 @@ impl SettingsModal {
                             Button::new("save-settings-btn")
                                 .primary()
                                 .icon(icons::check())
-                                .label("Сохранить настройки")
+                                .label(tr.save())
                                 .on_click({
                                     let modal = self.clone();
                                     let state_entity = state_entity.clone();

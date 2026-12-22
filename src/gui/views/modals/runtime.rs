@@ -67,6 +67,7 @@ impl RuntimeModal {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
         let active_build = state.cfg.runtime.active_build.clone();
         let last_good_build = state.cfg.runtime.last_good_build.clone();
 
@@ -111,7 +112,7 @@ impl RuntimeModal {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Установленные сборки"),
+                                    .child(tr.rt_installed()),
                             )
                             .child(
                                 Button::new("clean-old-builds-btn")
@@ -119,7 +120,7 @@ impl RuntimeModal {
                                     .outline()
                                     .with_size(Size::Small)
                                     .icon(icons::trash())
-                                    .label("Очистить старые")
+                                    .label(tr.rt_clean_old())
                                     .on_click({
                                         let inner = self.inner.clone();
                                         let state_entity = state_entity.clone();
@@ -193,7 +194,7 @@ impl RuntimeModal {
                                     .bg(cx.theme().muted)
                                     .text_size(rems(0.85))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("Нет установленных сборок llama.cpp.")]
+                                    .child(tr.rt_none_installed())]
                             } else {
                                 installed
                                     .iter()
@@ -248,7 +249,7 @@ impl RuntimeModal {
                                                                 .bg(COLOR_ACCENT_GREEN.opacity(0.14))
                                                                 .text_size(rems(0.72))
                                                                 .text_color(COLOR_ACCENT_GREEN)
-                                                                .child("Последняя рабочая"),
+                                                                .child(tr.rt_last_good()),
                                                         )
                                                     } else {
                                                         None
@@ -262,13 +263,13 @@ impl RuntimeModal {
                                                             .text_color(cx.theme().primary)
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_size(rems(0.75))
-                                                            .child("Активная")
+                                                            .child(tr.rt_active())
                                                             .into_any_element()
                                                     } else {
                                                         Button::new(format!("set-active-{}", bid))
                                                             .outline()
                                                             .with_size(Size::Small)
-                                                            .label("Сделать активным")
+                                                            .label(tr.rt_set_active())
                                                             .on_click({
                                                                 let state_entity =
                                                                     state_entity.clone();
@@ -314,7 +315,7 @@ impl RuntimeModal {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Доступные релизы (GitHub)"),
+                                    .child(tr.rt_available()),
                             )
                             .child(
                                 Button::new("fetch-updates-btn")
@@ -322,9 +323,9 @@ impl RuntimeModal {
                                     .with_size(Size::Small)
                                     .icon(icons::refresh())
                                     .label(if is_fetching {
-                                        "Поиск..."
+                                        tr.rt_searching()
                                     } else {
-                                        "Проверить обновления"
+                                        tr.rt_check()
                                     })
                                     .on_click({
                                         let inner = self.inner.clone();
@@ -414,7 +415,7 @@ impl RuntimeModal {
                                     .bg(cx.theme().muted)
                                     .text_size(rems(0.85))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child("Нажмите «Проверить обновления», чтобы найти свежие сборки ROCm HIP и Vulkan.")]
+                                    .child(tr.rt_hint())]
                             } else {
                                 candidates
                                     .into_iter()
@@ -460,16 +461,16 @@ impl RuntimeModal {
                                                     .text_color(cx.theme().muted_foreground)
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_size(rems(0.75))
-                                                    .child("Установлена")
+                                                    .child(tr.rt_installed_badge())
                                                     .into_any_element()
                                             } else {
                                                 Button::new(format!("install-{}", cand.build_id))
                                                     .outline()
                                                     .with_size(Size::Small)
                                                     .label(if is_installing {
-                                                        "Установка..."
+                                                        tr.rt_installing()
                                                     } else {
-                                                        "Установить"
+                                                        tr.rt_install()
                                                     })
                                                     .on_click({
                                                         let inner = self.inner.clone();

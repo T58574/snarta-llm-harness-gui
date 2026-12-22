@@ -179,6 +179,8 @@ impl Default for PrepareConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UiConfig {
+    pub language: String,
+    pub auto_check_updates: bool,
     pub auto_scroll: bool,
     pub stream_reasoning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +198,8 @@ pub struct UiConfig {
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
+            language: "ru".to_string(),
+            auto_check_updates: true,
             auto_scroll: true,
             stream_reasoning: true,
             window_width: None,

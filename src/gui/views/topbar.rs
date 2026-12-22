@@ -23,11 +23,13 @@ impl TopBar {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
+        let avail_update_ver = state.available_update.as_ref().map(|u| u.version.clone());
         let model_name = state
             .active_model_meta
             .as_ref()
             .map(|m| m.file_name.trim_end_matches(".gguf").to_string())
-            .unwrap_or_else(|| "Модель не выбрана".to_string());
+            .unwrap_or_else(|| tr.no_model().to_string());
         let persona_display = state.persona.display_name.clone();
         let persona_avatar_img = state.persona.avatar_image.clone();
 
@@ -67,10 +69,10 @@ impl TopBar {
         let vram_total_gb = (vram_total + 512) / 1024;
         let vram_used_gb = vram_used as f64 / 1024.0;
         let server_label = match &server_status {
-            ServerStatus::Running { .. } => "Сервер",
-            ServerStatus::Starting { .. } => "Запуск…",
-            ServerStatus::Error(_) => "Ошибка",
-            ServerStatus::Stopped => "Офлайн",
+            ServerStatus::Running { .. } => tr.srv_running(),
+            ServerStatus::Starting { .. } => tr.srv_starting(),
+            ServerStatus::Error(_) => tr.srv_error(),
+            ServerStatus::Stopped => tr.srv_stopped(),
         };
         let is_maximized = window.is_maximized();
         let is_windows = cfg!(target_os = "windows");
@@ -148,6 +150,22 @@ impl TopBar {
                                 }
                             }),
                     )
+                    .children(avail_update_ver.map(|ver| {
+                        Button::new("topbar-update-badge")
+                            .primary()
+                            .with_size(Size::XSmall)
+                            .label(format!("{} v{ver}", tr.update_available_short()))
+                            .on_click({
+                                let state_entity = state_entity.clone();
+                                move |_, _, cx| {
+                                    state_entity.update(cx, |s, cx| {
+                                        s.system_menu_open = false;
+                                        s.settings_open = true;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                    }))
                     .child(
                         Button::new("persona-selector")
                             .secondary()

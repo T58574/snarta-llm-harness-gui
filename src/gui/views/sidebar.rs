@@ -19,6 +19,7 @@ impl Sidebar {
         cx: &mut App,
     ) -> impl IntoElement {
         let state = state_entity.read(cx);
+        let tr = state.strs();
         let active_path = state.session.path.clone();
         let sessions = state.sessions_list.clone();
         let settings_open = state.settings_open;
@@ -43,7 +44,7 @@ impl Sidebar {
                     .w_full()
                     .with_size(Size::Medium)
                     .icon(icons::plus())
-                    .label("Новая сессия")
+                    .label(tr.new_chat())
                     .on_click({
                         let state_entity = state_entity.clone();
                         move |_, _, cx| {
@@ -64,7 +65,7 @@ impl Sidebar {
                     .text_color(COLOR_TEXT_MUTED)
                     .px_2()
                     .pt_1()
-                    .child("Сессии"),
+                    .child(tr.chats()),
             )
             .child(
                 v_flex()
@@ -79,7 +80,7 @@ impl Sidebar {
                                 .py_3()
                                 .text_size(TEXT_META)
                                 .text_color(COLOR_TEXT_MUTED)
-                                .child("Диалогов пока нет")
+                                .child(tr.no_chats())
                                 .into_any_element(),
                         ]
                     } else {

@@ -8,6 +8,7 @@ mod config;
 mod gguf;
 mod gpu;
 mod gui;
+mod i18n;
 mod log;
 mod paths;
 mod persona;
@@ -15,6 +16,7 @@ mod runtime;
 mod server;
 mod sysmon;
 mod tools;
+mod updater;
 mod vision;
 
 use config::Config;

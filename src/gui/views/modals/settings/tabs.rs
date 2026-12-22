@@ -100,17 +100,170 @@ impl SettingsModal {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_general_tab(
         &mut self,
         personas: &[crate::persona::Persona],
+        language: &str,
+        auto_check_updates: bool,
         current_persona: &str,
         current_cwd: &str,
         auto_scroll: bool,
         stream_reasoning: bool,
         state_entity: &Entity<AppState>,
+        cx: &App,
     ) -> AnyElement {
+        let tr = crate::i18n::Strs::new(crate::i18n::Lang::from_code(language));
+        let (avail_update, update_checking, update_installing, update_status) = {
+            let st = state_entity.read(cx);
+            (
+                st.available_update.as_ref().map(|u| u.version.clone()),
+                st.update_checking,
+                st.update_installing,
+                st.update_status.clone(),
+            )
+        };
+
         v_flex()
             .gap_4()
+            .child(
+                v_flex()
+                    .p_3p5()
+                    .gap_2()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        div()
+                            .text_size(rems(0.85))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(COLOR_TEXT_PRIMARY)
+                            .child(tr.language_title()),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(0.75))
+                            .text_color(COLOR_TEXT_MUTED)
+                            .child(tr.language_desc()),
+                    )
+                    .child(
+                        h_flex().gap_2().children([
+                            ("ru", "Русский"),
+                            ("en", "English"),
+                        ].into_iter().map(|(code, label)| {
+                            let is_sel = language.eq_ignore_ascii_case(code);
+                            let shared = self.shared.clone();
+                            let state_entity = state_entity.clone();
+                            let btn = Button::new(format!("lang-opt-{code}"))
+                                .with_size(Size::Small)
+                                .label(label)
+                                .on_click(move |_, _, cx| {
+                                    shared.borrow_mut().language = code.to_string();
+                                    state_entity.update(cx, |s, cx| {
+                                        s.cfg.ui.language = code.to_string();
+                                        let _ = s.cfg.save(&s.paths.config_file());
+                                        cx.notify();
+                                    });
+                                });
+                            if is_sel {
+                                btn.primary()
+                            } else {
+                                btn.outline()
+                            }
+                        })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .p_3p5()
+                    .gap_2p5()
+                    .rounded_lg()
+                    .bg(COLOR_BG_ELEVATED)
+                    .border_1()
+                    .border_color(COLOR_BORDER)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(rems(0.85))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(COLOR_TEXT_PRIMARY)
+                                    .child(format!(
+                                        "{} (v{})",
+                                        tr.updates_title(),
+                                        crate::updater::CURRENT_VERSION
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("check-app-update-btn")
+                                            .outline()
+                                            .with_size(Size::Small)
+                                            .icon(icons::refresh())
+                                            .label(if update_checking {
+                                                tr.updates_checking()
+                                            } else {
+                                                tr.updates_check_now()
+                                            })
+                                            .on_click({
+                                                let state_entity = state_entity.clone();
+                                                move |_, _, cx| {
+                                                    state_entity.update(cx, |s, cx| {
+                                                        s.start_update_check();
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .children(avail_update.map(|ver| {
+                                        Button::new("install-app-update-btn")
+                                            .primary()
+                                            .with_size(Size::Small)
+                                            .label(if update_installing {
+                                                tr.updates_downloading().to_string()
+                                            } else {
+                                                format!("{} v{ver}", tr.updates_install())
+                                            })
+                                            .on_click({
+                                                let state_entity = state_entity.clone();
+                                                move |_, _, cx| {
+                                                    state_entity.update(cx, |s, cx| {
+                                                        s.start_update_install();
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            })
+                                    })),
+                            ),
+                    )
+                    .children(update_status.map(|msg| {
+                        div()
+                            .text_size(rems(0.75))
+                            .text_color(COLOR_TEXT_MUTED)
+                            .child(msg)
+                    }))
+                    .child(Self::render_bool_row(
+                        "toggle-auto-updates",
+                        tr.updates_check_auto(),
+                        tr.updates_check_auto_desc(),
+                        auto_check_updates,
+                        {
+                            let shared = self.shared.clone();
+                            let state_entity = state_entity.clone();
+                            move |cx| {
+                                let mut s = shared.borrow_mut();
+                                s.auto_check_updates = !s.auto_check_updates;
+                                drop(s);
+                                state_entity.update(cx, |_, cx| cx.notify());
+                            }
+                        },
+                    )),
+            )
             .child(self.render_working_dir_card(current_cwd))
             .child(
                 v_flex()
@@ -159,8 +312,8 @@ impl SettingsModal {
             )
             .child(Self::render_bool_row(
                 "toggle-autoscroll",
-                "Автопрокрутка чата",
-                "Автоматически следовать за новыми токенами стриминга",
+                tr.autoscroll_title(),
+                tr.autoscroll_desc(),
                 auto_scroll,
                 {
                     let shared = self.shared.clone();
@@ -175,8 +328,8 @@ impl SettingsModal {
             ))
             .child(Self::render_bool_row(
                 "toggle-reasoning",
-                "Показывать рассуждения",
-                "Отображать блок размышлений модели во время и после ответа",
+                tr.stream_reasoning_title(),
+                tr.stream_reasoning_desc(),
                 stream_reasoning,
                 {
                     let shared = self.shared.clone();

@@ -15,6 +15,8 @@ impl SettingsModal {
     ) {
         let selected_model = {
             let mut s = self.shared.borrow_mut();
+            s.language = cfg.ui.language.clone();
+            s.auto_check_updates = cfg.ui.auto_check_updates;
             s.default_persona = cfg.default_persona.clone();
             s.auto_scroll = cfg.ui.auto_scroll;
             s.stream_reasoning = cfg.ui.stream_reasoning;
@@ -197,6 +199,8 @@ impl SettingsModal {
 
     pub fn save_to_state(&self, state: &mut AppState, cx: &App) {
         let (
+            language,
+            auto_check_updates,
             def_persona,
             auto_s,
             stream_r,
@@ -215,6 +219,8 @@ impl SettingsModal {
         ) = {
             let s = self.shared.borrow();
             (
+                s.language.clone(),
+                s.auto_check_updates,
                 s.default_persona.clone(),
                 s.auto_scroll,
                 s.stream_reasoning,
@@ -234,6 +240,8 @@ impl SettingsModal {
         };
 
         let mut next_cfg = state.cfg.clone();
+        next_cfg.ui.language = language;
+        next_cfg.ui.auto_check_updates = auto_check_updates;
         next_cfg.default_persona = def_persona;
         next_cfg.ui.auto_scroll = auto_s;
         next_cfg.ui.stream_reasoning = stream_r;
