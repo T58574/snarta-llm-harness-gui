@@ -1,5 +1,14 @@
 mod agent;
 
+#[derive(Debug, Clone)]
+pub struct CompactRequest {
+    pub path: PathBuf,
+    pub covered_messages: usize,
+    pub previous_summary: Option<String>,
+    pub transcript: String,
+    pub manual: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TelemetrySnapshot {
     pub vram_total_mib: u64,
@@ -109,6 +118,8 @@ pub struct AppState {
     pub editing_turn: Option<usize>,
     pub pending_input_restore: Option<String>,
     pub pending_title_request: Option<(PathBuf, String, String)>,
+    pub pending_compact_request: Option<CompactRequest>,
+    pub is_compacting: bool,
     pub is_generating: bool,
     pub attached_images: Vec<PathBuf>,
     pub sidebar_open: bool,
@@ -196,6 +207,8 @@ impl AppState {
             editing_turn: None,
             pending_input_restore: None,
             pending_title_request: None,
+            pending_compact_request: None,
+            is_compacting: false,
             is_generating: false,
             attached_images: Vec::new(),
             sidebar_open: true,
@@ -456,6 +469,95 @@ impl AppState {
             let _ = crate::chat::session::Session::update_title_on_disk(path, title);
         }
         self.workspace.reload_sessions(&self.paths);
+    }
+
+    pub fn request_compaction(&mut self, manual: bool) {
+        if self.is_compacting {
+            if manual {
+                self.status_notice = Some("Сжатие контекста уже выполняется…".to_string());
+            }
+            return;
+        }
+        let is_running = matches!(self.server_status, ServerStatus::Running { .. });
+        if !is_running {
+            if manual {
+                self.status_notice =
+                    Some("Сервер llama.cpp не запущен — сжать контекст нельзя.".to_string());
+            }
+            return;
+        }
+        let Some((covered_messages, previous_summary, transcript)) =
+            self.workspace.session.build_compaction_payload(4, 24_000)
+        else {
+            if manual {
+                self.status_notice = Some(
+                    "Нечего сжимать: в диалоге слишком мало сообщений (последние 4 остаются целиком)."
+                        .to_string(),
+                );
+            }
+            return;
+        };
+        self.is_compacting = true;
+        if manual {
+            self.status_notice = Some("Сжимаю историю диалога…".to_string());
+        }
+        self.pending_compact_request = Some(CompactRequest {
+            path: self.workspace.session.path.clone(),
+            covered_messages,
+            previous_summary,
+            transcript,
+            manual,
+        });
+    }
+
+    pub fn apply_compaction_result(
+        &mut self,
+        path: &Path,
+        covered_messages: usize,
+        manual: bool,
+        result: Result<String, String>,
+    ) {
+        self.is_compacting = false;
+        match result {
+            Ok(summary) => {
+                if self.workspace.session.path == path {
+                    let _ = self
+                        .workspace
+                        .session
+                        .append_compact(covered_messages, summary);
+                    self.workspace.recalculate_used_ctx(
+                        &self.paths,
+                        &self.cfg,
+                        (self.vram.active_ctx > 0).then_some(self.vram.active_ctx),
+                    );
+                    self.status_notice = Some(format!(
+                        "Контекст сжат: архивировано {covered_messages} сообщ."
+                    ));
+                } else {
+                    let _ = crate::chat::session::Session::append_compact_on_disk(
+                        path,
+                        covered_messages,
+                        summary,
+                    );
+                    if manual {
+                        self.status_notice = Some(format!(
+                            "Контекст фоновой сессии сжат ({covered_messages} сообщ.)."
+                        ));
+                    }
+                }
+                self.workspace.reload_sessions(&self.paths);
+            }
+            Err(err) => {
+                if manual {
+                    self.status_notice = Some(format!("Ошибка сжатия контекста: {err}"));
+                }
+                let _ = crate::log::Logger::new(
+                    self.paths.snarta_log_file(),
+                    self.cfg.limits.log_max_bytes,
+                )
+                .error(&format!("compaction failed: {err}"));
+            }
+        }
     }
 
     pub fn start_editing_turn(&mut self, idx: usize) {

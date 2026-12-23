@@ -274,6 +274,7 @@ pub fn format_host_for_url(host: &str) -> String {
 pub fn local_http_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .http_status_as_error(false)
         .proxy(None)
         .build()
         .into()

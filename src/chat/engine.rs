@@ -152,6 +152,21 @@ fn run_agent_loop(
                 // Clear stale pre-prune prompt token peak so we don't keep pruning on every step.
                 last_prompt_tokens = None;
             }
+
+            // Hard pre-flight clamp: even a single fresh massive tool output must not
+            // exceed the model's context window (leaving room for the model's reply).
+            let reply_reserve = config.settings.max_tokens.min(config.max_ctx_tokens / 3);
+            let prompt_budget = config.max_ctx_tokens.saturating_sub(reply_reserve).max(1024);
+            let single_tool_cap_bytes = (config.max_ctx_tokens as usize).clamp(8_192, 49_152);
+            let clamped = clamp_oversized_tool_results(
+                &mut messages,
+                prompt_budget,
+                single_tool_cap_bytes,
+                1_200,
+            );
+            if clamped > 0 {
+                last_prompt_tokens = None;
+            }
         }
 
         let step_idx = steps.len();
@@ -290,11 +305,28 @@ fn run_agent_loop(
         }
 
         if let Some(err) = stream_error {
-            // Emergency overflow recovery: aggressively prune old tool outputs and retry once/twice
-            // instead of aborting the whole multi-step coding turn.
+            // Emergency overflow recovery: prune old tool outputs and, if still over budget
+            // (e.g. the newest tool output itself caused the spike), clamp even recent tool
+            // messages via head+tail truncation before aborting the turn.
             if is_context_overflow_error(&err) && overflow_retries < 2 {
-                let reclaimed = prune_old_tool_results(&mut messages, 1, 120, true);
+                let mut reclaimed = prune_old_tool_results(&mut messages, 1, 120, true);
+                let emergency_cap = if overflow_retries == 0 { 6_000 } else { 2_000 };
+                let target_budget = if config.max_ctx_tokens > 0 {
+                    config
+                        .max_ctx_tokens
+                        .saturating_mul(if overflow_retries == 0 { 75 } else { 55 })
+                        / 100
+                } else {
+                    0
+                };
+                reclaimed += clamp_oversized_tool_results(
+                    &mut messages,
+                    target_budget,
+                    emergency_cap,
+                    if overflow_retries == 0 { 800 } else { 300 },
+                );
                 if reclaimed > 0 {
+                    last_prompt_tokens = None;
                     overflow_retries += 1;
                     steps.pop();
                     continue;
@@ -667,6 +699,80 @@ pub fn prune_old_tool_results(
     reclaimed
 }
 
+/// Clamps oversized `role: "tool"` messages (including the newest ones) using
+/// head+tail truncation so a single bulky output cannot blow past the context window.
+/// If total estimated tokens still exceed `prompt_budget` (when > 0), shrinks tool
+/// messages from oldest to newest down to `min_floor_bytes`.
+/// Returns total bytes reclaimed.
+pub fn clamp_oversized_tool_results(
+    messages: &mut [Value],
+    prompt_budget: u32,
+    max_single_tool_bytes: usize,
+    min_floor_bytes: usize,
+) -> usize {
+    let tool_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| {
+            (m.get("role").and_then(|r| r.as_str()) == Some("tool")).then_some(i)
+        })
+        .collect();
+
+    if tool_indices.is_empty() {
+        return 0;
+    }
+
+    let mut reclaimed = 0usize;
+
+    // Pass 1: clamp any single tool output exceeding `max_single_tool_bytes`.
+    for &idx in &tool_indices {
+        let Some(content) = messages[idx].get("content").and_then(|c| c.as_str()) else {
+            continue;
+        };
+        if content.len() <= max_single_tool_bytes {
+            continue;
+        }
+        let truncated = crate::tools::shell::truncate_head_tail(content, max_single_tool_bytes);
+        if truncated.len() < content.len() {
+            reclaimed += content.len() - truncated.len();
+            if let Some(obj) = messages[idx].as_object_mut() {
+                obj.insert("content".to_string(), Value::String(truncated));
+            }
+        }
+    }
+
+    // Pass 2: if still over prompt budget, shrink tool messages oldest -> newest.
+    if prompt_budget > 0 {
+        for &idx in &tool_indices {
+            let current_tok = estimate_messages_tokens(messages);
+            if current_tok <= prompt_budget {
+                break;
+            }
+            let Some(content) = messages[idx].get("content").and_then(|c| c.as_str()) else {
+                continue;
+            };
+            if content.len() <= min_floor_bytes {
+                continue;
+            }
+            let excess_tokens = current_tok.saturating_sub(prompt_budget) as usize;
+            let excess_bytes = excess_tokens.saturating_mul(3);
+            let target_bytes = content.len().saturating_sub(excess_bytes).max(min_floor_bytes);
+            if target_bytes >= content.len() {
+                continue;
+            }
+            let truncated = crate::tools::shell::truncate_head_tail(content, target_bytes);
+            if truncated.len() < content.len() {
+                reclaimed += content.len() - truncated.len();
+                if let Some(obj) = messages[idx].as_object_mut() {
+                    obj.insert("content".to_string(), Value::String(truncated));
+                }
+            }
+        }
+    }
+
+    reclaimed
+}
+
 pub fn is_context_overflow_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     lower.contains("exceed")
@@ -801,5 +907,34 @@ mod tests {
         assert!(is_context_overflow_error("request exceeds n_ctx limit"));
         assert!(is_context_overflow_error("maximum context length reached"));
         assert!(!is_context_overflow_error("connection refused"));
+    }
+
+    #[core::prelude::v1::test]
+    fn clamps_even_newest_oversized_tool_result() {
+        let giant = "C:\\Temp\\ymd-ff-final\\cache2\\entry_0123456789abcdef\n".repeat(4000);
+        let mut msgs = vec![
+            serde_json::json!({"role": "system", "content": "sys"}),
+            serde_json::json!({"role": "user", "content": "check profile"}),
+            serde_json::json!({"role": "tool", "name": "exec", "content": giant}),
+        ];
+
+        let reclaimed = clamp_oversized_tool_results(&mut msgs, 4000, 12_000, 1_000);
+        assert!(reclaimed > 150_000);
+        let clamped = msgs[2]["content"].as_str().unwrap();
+        assert!(clamped.len() <= 12_050);
+        assert!(clamped.contains("omitted"));
+    }
+
+    #[core::prelude::v1::test]
+    fn emergency_clamp_shrinks_latest_tool_below_budget() {
+        let big = "line of output 1234567890\n".repeat(1200);
+        let mut msgs = vec![
+            serde_json::json!({"role": "system", "content": "sys"}),
+            serde_json::json!({"role": "tool", "name": "exec", "content": big}),
+        ];
+
+        let reclaimed = clamp_oversized_tool_results(&mut msgs, 1000, 6000, 500);
+        assert!(reclaimed > 20_000);
+        assert!(estimate_messages_tokens(&msgs) <= 1050);
     }
 }

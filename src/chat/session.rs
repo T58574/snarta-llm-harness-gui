@@ -458,7 +458,6 @@ impl Session {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn append_compact(&mut self, covered_messages: usize, summary: String) -> io::Result<()> {
         let ts = now_secs();
         self.updated_ts = ts;
@@ -468,6 +467,80 @@ impl Session {
             summary,
             ts,
         })
+    }
+
+    /// Appends a compaction checkpoint directly to a session JSONL file on disk
+    /// (used when a background compaction finishes after the user switched sessions).
+    pub fn append_compact_on_disk(
+        path: &Path,
+        covered_messages: usize,
+        summary: String,
+    ) -> io::Result<()> {
+        let ts = now_secs();
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        let line = serde_json::to_string(&SessionEvent::Compact {
+            covered_messages,
+            summary,
+            ts,
+        })
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        writeln!(file, "{line}")?;
+        Ok(())
+    }
+
+    /// Prepares `(covered_messages, previous_summary, transcript)` for compacting
+    /// older turns while keeping the most recent `keep_recent_turns` raw.
+    pub fn build_compaction_payload(
+        &self,
+        keep_recent_turns: usize,
+        max_transcript_chars: usize,
+    ) -> Option<(usize, Option<String>, String)> {
+        let start_idx = self
+            .last_compact
+            .as_ref()
+            .map(|(cov, _)| (*cov).min(self.turns.len()))
+            .unwrap_or(0);
+        let uncompacted = self.turns.len().saturating_sub(start_idx);
+        if uncompacted <= keep_recent_turns + 1 {
+            return None;
+        }
+        let end_idx = self.turns.len().saturating_sub(keep_recent_turns);
+        if end_idx <= start_idx {
+            return None;
+        }
+
+        let mut transcript = String::new();
+        for turn in &self.turns[start_idx..end_idx] {
+            if turn.content.starts_with("Ошибка генерации:") {
+                continue;
+            }
+            let role = if turn.role == "user" { "User" } else { "Assistant" };
+            transcript.push_str(&format!("### {role}\n"));
+            if !turn.tool_traces.is_empty() {
+                for tr in &turn.tool_traces {
+                    let s = crate::tools::format_tool_summary(&tr.name, &tr.arguments);
+                    let first = tr.output.lines().next().unwrap_or("done").trim();
+                    let preview: String = first.chars().take(120).collect();
+                    transcript.push_str(&format!("- Tool: {s} => {preview}\n"));
+                }
+            }
+            let body: String = turn.content.chars().take(1600).collect();
+            transcript.push_str(&body);
+            if turn.content.chars().count() > 1600 {
+                transcript.push_str(" ... [truncated]");
+            }
+            transcript.push_str("\n\n");
+            if transcript.chars().count() >= max_transcript_chars {
+                transcript.push_str("... [earlier turns trimmed for summarization]\n");
+                break;
+            }
+        }
+
+        if transcript.trim().is_empty() {
+            return None;
+        }
+        let prev_summary = self.last_compact.as_ref().map(|(_, s)| s.clone());
+        Some((end_idx, prev_summary, transcript))
     }
 
     #[allow(dead_code)]

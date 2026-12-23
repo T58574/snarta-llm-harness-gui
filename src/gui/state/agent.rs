@@ -191,6 +191,15 @@ impl AppState {
                             self.workspace.session.turns[0].content.clone(),
                             self.workspace.session.turns[1].content.clone(),
                         ));
+                    } else if self.vram.active_ctx > 0
+                        && self.cfg.limits.compact_threshold_pct > 0
+                    {
+                        let threshold = (self.vram.active_ctx as u64
+                            * self.cfg.limits.compact_threshold_pct as u64)
+                            / 100;
+                        if self.workspace.used_ctx as u64 >= threshold {
+                            self.request_compaction(false);
+                        }
                     }
                     self.streaming_content.clear();
                     self.streaming_reasoning.clear();
@@ -280,6 +289,13 @@ impl AppState {
 
         let trimmed = text.trim();
         if trimmed.is_empty() && self.attached_images.is_empty() {
+            return;
+        }
+
+        if trimmed == "/compact" || trimmed.starts_with("/compact ") {
+            self.reload_config_if_changed();
+            self.refresh_server_status();
+            self.request_compaction(true);
             return;
         }
 

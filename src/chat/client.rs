@@ -133,6 +133,13 @@ fn run_sse_stream(
         }
     };
 
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let raw = resp.body_mut().read_to_string().unwrap_or_default();
+        let _ = tx.send(StreamEvent::Error(format_http_error(status, &raw)));
+        return;
+    }
+
     let reader = BufReader::new(resp.body_mut().as_reader());
     let mut full_content = String::new();
     let mut full_reasoning = String::new();
@@ -309,6 +316,11 @@ pub fn count_tokens_exact(
     let mut resp = req
         .send_json(&body)
         .map_err(|e| io::Error::other(format!("tokenize request failed: {e}")))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let raw = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(io::Error::other(format_http_error(status, &raw)));
+    }
     let val: Value = resp
         .body_mut()
         .read_json()
@@ -351,6 +363,11 @@ pub fn generate_session_title(
     let mut resp = req
         .send_json(&body)
         .map_err(|e| io::Error::other(format!("title request failed: {e}")))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let raw = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(io::Error::other(format_http_error(status, &raw)));
+    }
     let val: Value = resp
         .body_mut()
         .read_json()
@@ -366,6 +383,133 @@ pub fn generate_session_title(
 
     sanitize_generated_title(raw)
         .ok_or_else(|| io::Error::other("model returned empty session title"))
+}
+
+/// Extracts a readable error detail from llama-server's HTTP error payload.
+pub fn format_http_error(status: u16, body: &str) -> String {
+    let trimmed = body.trim();
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && let Some(msg) = val
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(|v| v.as_str())
+        && !msg.trim().is_empty()
+    {
+        return format!("llama.cpp error ({status}): {}", msg.trim());
+    }
+    if trimmed.is_empty() {
+        format!("llama.cpp error: http status: {status}")
+    } else {
+        format!("llama.cpp error ({status}): {}", truncate_chars(trimmed, 300))
+    }
+}
+
+/// Summarizes older conversation turns into a compact checkpoint via llama-server.
+pub fn summarize_for_compaction(
+    host: &str,
+    port: u16,
+    api_key: Option<&str>,
+    previous_summary: Option<&str>,
+    transcript: &str,
+    supports_enable_thinking: bool,
+) -> io::Result<String> {
+    if transcript.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "nothing to compact",
+        ));
+    }
+    if !crate::config::is_loopback_host(host) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing to connect to non-loopback host '{host}'"),
+        ));
+    }
+    let url = format!(
+        "http://{}:{port}/v1/chat/completions",
+        crate::server::launch::format_host_for_url(host)
+    );
+    let body = build_compaction_request_body(
+        previous_summary,
+        transcript,
+        supports_enable_thinking,
+    );
+    let agent = crate::server::launch::local_http_agent(Duration::from_secs(120));
+    let mut req = agent.post(&url);
+    if let Some(key) = api_key.filter(|k| !k.is_empty()) {
+        req = req.header("Authorization", &format!("Bearer {key}"));
+    }
+    let mut resp = req
+        .send_json(&body)
+        .map_err(|e| io::Error::other(format!("compaction request failed: {e}")))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let raw = resp.body_mut().read_to_string().unwrap_or_default();
+        return Err(io::Error::other(format_http_error(status, &raw)));
+    }
+    let val: Value = resp
+        .body_mut()
+        .read_json()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let mut content = val
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut discarded_reasoning = String::new();
+    extract_fallback_reasoning(&mut content, &mut discarded_reasoning);
+    content = strip_raw_thought_markers(&content).trim().to_string();
+    if content.is_empty() {
+        return Err(io::Error::other("model returned empty compaction summary"));
+    }
+    Ok(content)
+}
+
+fn build_compaction_request_body(
+    previous_summary: Option<&str>,
+    transcript: &str,
+    supports_enable_thinking: bool,
+) -> Value {
+    let mut prompt = String::new();
+    if let Some(prev) = previous_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str("Previous summary:\n");
+        prompt.push_str(prev);
+        prompt.push_str("\n\nNewer dialogue turns to merge into the summary:\n");
+    } else {
+        prompt.push_str("Dialogue turns to summarize:\n");
+    }
+    prompt.push_str(transcript);
+    prompt.push_str(
+        "\n\nWrite a concise, factual working summary in the same language as the dialogue. \
+         Preserve: user's goal, key decisions, exact file paths/commands/errors, completed changes, \
+         and pending next steps. Omit filler, verbatim long logs, and speculation. Plain markdown bullets only.",
+    );
+
+    let chat_template_kwargs = if supports_enable_thinking {
+        json!({ "enable_thinking": false, "reasoning_effort": "off" })
+    } else {
+        json!({ "reasoning_effort": "low" })
+    };
+    json!({
+        "messages": [
+            {
+                "role": "system",
+                "content": "You compress conversation history into dense, accurate working summaries so an AI coding assistant can continue seamlessly."
+            },
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        "stream": false,
+        "temperature": 0.2,
+        "max_tokens": 1024,
+        "chat_template_kwargs": chat_template_kwargs
+    })
 }
 
 pub fn sanitize_generated_title(raw: &str) -> Option<String> {
@@ -809,5 +953,30 @@ mod tests {
         assert_eq!(calls[0].name, "read_file");
         assert!(calls[0].arguments.contains("src/main.rs"));
         assert_eq!(content, "Let me read the file.");
+    }
+
+    #[test]
+    fn formats_llama_server_http_json_error_body() {
+        let json_body = r#"{"error":{"code":400,"message":"request (98938 tokens) exceeds the available context size (90112 tokens), try increasing it","type":"exceed_context_size_error"}}"#;
+        let msg = format_http_error(400, json_body);
+        assert!(msg.contains("400"));
+        assert!(msg.contains("exceeds the available context size"));
+        assert!(crate::chat::engine::is_context_overflow_error(&msg));
+
+        let plain = format_http_error(500, "internal failure");
+        assert_eq!(plain, "llama.cpp error (500): internal failure");
+        assert_eq!(format_http_error(400, ""), "llama.cpp error: http status: 400");
+    }
+
+    #[test]
+    fn builds_compaction_request_body_without_thinking_conflict() {
+        let qwen = build_compaction_request_body(Some("prev"), "User: hi", true);
+        assert_eq!(qwen["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(qwen["chat_template_kwargs"]["reasoning_effort"], "off");
+        assert!(qwen["messages"][1]["content"].as_str().unwrap().contains("Previous summary:"));
+
+        let muse = build_compaction_request_body(None, "User: hi", false);
+        assert_eq!(muse["chat_template_kwargs"]["reasoning_effort"], "low");
+        assert!(muse["chat_template_kwargs"].get("enable_thinking").is_none());
     }
 }

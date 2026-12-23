@@ -171,6 +171,38 @@ impl MainWindow {
             }
         });
 
+        // Background channel & worker for session compaction (`/compact` and auto-threshold)
+        let (compact_req_tx, compact_req_rx) = std::sync::mpsc::channel::<(
+            String,
+            u16,
+            Option<String>,
+            crate::gui::state::CompactRequest,
+            bool,
+        )>();
+        let (compact_res_tx, compact_res_rx) =
+            std::sync::mpsc::channel::<(PathBuf, usize, bool, Result<String, String>)>();
+        std::thread::spawn(move || {
+            while let Ok((host, port, api_key, req, supports_enable_thinking)) =
+                compact_req_rx.recv()
+            {
+                let res = crate::chat::client::summarize_for_compaction(
+                    &host,
+                    port,
+                    api_key.as_deref(),
+                    req.previous_summary.as_deref(),
+                    &req.transcript,
+                    supports_enable_thinking,
+                )
+                .map_err(|e| e.to_string());
+                if compact_res_tx
+                    .send((req.path, req.covered_messages, req.manual, res))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
         // Background auto-update check on startup
         if state.read(cx).cfg.ui.auto_check_updates {
             state.update(cx, |s, _| {
@@ -337,6 +369,14 @@ impl MainWindow {
                         updated = true;
                     }
 
+                    while let Ok((session_path, covered, manual, result)) = compact_res_rx.try_recv()
+                    {
+                        state_clone.update(cx, |s, _| {
+                            s.apply_compaction_result(&session_path, covered, manual, result);
+                        });
+                        updated = true;
+                    }
+
                     let offset_y = this_view.chat_scroll_handle.offset().y;
                     let max_offset_y = this_view.chat_scroll_handle.max_offset().y;
                     let is_near_bottom = (max_offset_y + offset_y) <= px(36.0);
@@ -399,6 +439,27 @@ impl MainWindow {
                                 supports_enable_thinking,
                             ));
                         }
+
+                        if let Some(req) = state.pending_compact_request.take()
+                            && let ServerStatus::Running {
+                                ref host,
+                                port,
+                                ref api_key,
+                                ..
+                            } = state.server_status
+                        {
+                            let supports_enable_thinking = state
+                                .active_model_meta
+                                .as_ref()
+                                .is_none_or(|m| m.supports_enable_thinking);
+                            let _ = compact_req_tx.send((
+                                host.clone(),
+                                port,
+                                (!api_key.is_empty()).then(|| api_key.clone()),
+                                req,
+                                supports_enable_thinking,
+                            ));
+                        }
                     });
 
                     if updated {
@@ -406,6 +467,7 @@ impl MainWindow {
                     }
                     let st = state_clone.read(cx);
                     st.is_generating
+                        || st.is_compacting
                         || st.settings_open
                         || matches!(st.server_status, ServerStatus::Starting { .. })
                 });

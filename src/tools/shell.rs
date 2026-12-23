@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const EXEC_TIMEOUT_SECS: u64 = 30;
+pub const MAX_EXEC_OUTPUT_BYTES: u64 = 32_768;
 pub const MAX_HEAD_LINES: usize = 60;
 pub const MAX_TAIL_LINES: usize = 60;
 
@@ -478,7 +479,8 @@ pub fn run_exec_cmd(cwd: &Path, command: &str, max_bytes: u64) -> io::Result<Str
     };
 
     let cleaned = strip_ansi_codes(&res);
-    let mut final_out = truncate_head_tail(&cleaned, max_bytes as usize);
+    let effective_max = max_bytes.min(MAX_EXEC_OUTPUT_BYTES) as usize;
+    let mut final_out = truncate_head_tail(&cleaned, effective_max);
     if failed {
         let code_str = exit_code.map_or_else(|| "unknown".to_string(), |c| c.to_string());
         final_out.push_str(&format!("\n[exit code: {code_str}]"));
